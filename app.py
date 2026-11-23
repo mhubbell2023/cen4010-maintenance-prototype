@@ -1,8 +1,8 @@
-from flask import Flask
+from flask import Flask, render_template
 
 app = Flask(__name__)
 
 
 @app.get("/")
 def home():
-    return "<h1>Maintenance Request Portal</h1>"
+    return render_template("index.html")
