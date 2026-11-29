@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Submit a request | WorkOrder Hub</title>
+</head>
+<body>
+    <main>
+        <h1>Submit a maintenance request</h1>
+        {% if request_id %}
+        <p role="status">Request #{{ request_id }} was submitted.</p>
+        {% endif %}
+        {% if error %}
+        <p role="alert">{{ error }}</p>
+        {% endif %}
+        <form method="post" action="{{ url_for('home') }}">
+            <p>
+                <label for="unit">Unit number</label><br>
+                <input id="unit" name="unit" value="{{ unit | default('') }}" maxlength="30" required>
+            </p>
+            <p>
+                <label for="description">Describe the issue</label><br>
+                <textarea id="description" name="description" rows="5" maxlength="2000" required>{{ description | default('') }}</textarea>
+            </p>
+            <button type="submit">Submit request</button>
+        </form>
+    </main>
+</body>
+</html>

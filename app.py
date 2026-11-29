@@ -1,8 +1,48 @@
-from flask import Flask, render_template
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from flask import Flask, redirect, render_template, request, url_for
 
 app = Flask(__name__)
+app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
 
 
-@app.get("/")
+@app.route("/", methods=["GET", "POST"])
 def home():
-    return render_template("index.html")
+    if request.method == "GET":
+        return render_template("index.html", request_id=request.args.get("submitted", type=int))
+
+    unit = request.form.get("unit", "").strip()
+    description = request.form.get("description", "").strip()
+    if not unit or not description or len(unit) > 30 or len(description) > 2000:
+        return render_template(
+            "index.html",
+            error="Enter a unit (up to 30 characters) and a description (up to 2,000 characters).",
+            unit=unit,
+            description=description,
+        ), 400
+
+    database = Path(app.config["DATABASE"])
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS work_orders (
+                id INTEGER PRIMARY KEY,
+                unit TEXT NOT NULL,
+                description TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'New',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor = connection.execute(
+            "INSERT INTO work_orders (unit, description) VALUES (?, ?)",
+            (unit, description),
+        )
+        request_id = cursor.lastrowid
+
+    return redirect(url_for("home", submitted=request_id), code=303)
+
+
+if __name__ == "__main__":
+    app.run()
