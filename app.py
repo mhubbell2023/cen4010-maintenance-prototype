@@ -3,6 +3,9 @@ from contextlib import closing
 from pathlib import Path
 
 from flask import Flask, abort, redirect, render_template, request, url_for
+from openai import OpenAIError
+
+from triage import suggest_triage
 
 app = Flask(__name__)
 app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
@@ -11,10 +14,14 @@ app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
 @app.route("/", methods=["GET", "POST"])
 def home():
     if request.method == "GET":
-        return render_template("index.html", request_id=request.args.get("submitted", type=int))
+        return render_template(
+            "index.html",
+            request_id=request.args.get("submitted", type=int),
+        )
 
     unit = request.form.get("unit", "").strip()
     description = request.form.get("description", "").strip()
+
     if not unit or not description or len(unit) > 30 or len(description) > 2000:
         return render_template(
             "index.html",
@@ -25,6 +32,7 @@ def home():
 
     database = Path(app.config["DATABASE"])
     database.parent.mkdir(parents=True, exist_ok=True)
+
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS work_orders (
@@ -44,7 +52,7 @@ def home():
     return redirect(url_for("home", submitted=request_id), code=303)
 
 
-@app.get("/maintenance")
+@app.route("/maintenance", methods=["GET", "POST"])
 def maintenance():
     database = Path(app.config["DATABASE"])
     orders = []
@@ -58,7 +66,31 @@ def maintenance():
                 ORDER BY id DESC
             """).fetchall()
 
-    return render_template("maintenance.html", orders=orders)
+    selected_id = None
+    suggestion = None
+    triage_error = None
+
+    if request.method == "POST":
+        selected_id = request.form.get("order_id", type=int)
+        order = next((order for order in orders if order["id"] == selected_id), None)
+        if order is None:
+            abort(404)
+
+        try:
+            suggestion = suggest_triage(order["description"])
+        except (OpenAIError, KeyError, ValueError):
+            triage_error = (
+                "AI triage is unavailable. You can still review this request manually."
+            )
+
+    return render_template(
+        "maintenance.html",
+        orders=orders,
+        selected_id=selected_id,
+        suggestion=suggestion,
+        triage_error=triage_error,
+    )
+
 
 @app.post("/maintenance/<int:order_id>/status")
 def update_status(order_id):
@@ -79,6 +111,7 @@ def update_status(order_id):
             abort(404)
 
     return redirect(url_for("maintenance"), code=303)
+
 
 if __name__ == "__main__":
     app.run()
