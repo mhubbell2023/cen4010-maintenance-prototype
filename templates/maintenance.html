@@ -1,0 +1,35 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Maintenance dashboard | WorkOrder Hub</title>
+</head>
+<body>
+    <main>
+        <h1>Maintenance dashboard</h1>
+        <p><a href="{{ url_for('home') }}">Submit a request</a></p>
+
+        {% for order in orders %}
+        <article>
+            <h2>Request #{{ order["id"] }} · Unit {{ order["unit"] }}</h2>
+            <p>{{ order["description"] }}</p>
+            <form method="post" action="{{ url_for('update_status', order_id=order['id']) }}">
+    <label for="status-{{ order['id'] }}">Status</label>
+    <select id="status-{{ order['id'] }}" name="status">
+        {% for status in ("New", "In Progress", "Completed") %}
+        <option value="{{ status }}" {% if status == order["status"] %}selected{% endif %}>
+            {{ status }}
+        </option>
+        {% endfor %}
+    </select>
+    <button type="submit">Save status</button>
+</form>
+        </article>
+        {% else %}
+        <p>No maintenance requests yet.</p>
+        {% endfor %}
+    </main>
+</body>
+</html>

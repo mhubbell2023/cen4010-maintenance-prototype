@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from flask import Flask, redirect, render_template, request, url_for
+from flask import Flask, abort, redirect, render_template, request, url_for
 
 app = Flask(__name__)
 app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
@@ -43,6 +43,42 @@ def home():
 
     return redirect(url_for("home", submitted=request_id), code=303)
 
+
+@app.get("/maintenance")
+def maintenance():
+    database = Path(app.config["DATABASE"])
+    orders = []
+
+    if database.exists():
+        with closing(sqlite3.connect(database)) as connection:
+            connection.row_factory = sqlite3.Row
+            orders = connection.execute("""
+                SELECT id, unit, description, status
+                FROM work_orders
+                ORDER BY id DESC
+            """).fetchall()
+
+    return render_template("maintenance.html", orders=orders)
+
+@app.post("/maintenance/<int:order_id>/status")
+def update_status(order_id):
+    status = request.form.get("status")
+    if status not in ("New", "In Progress", "Completed"):
+        abort(400)
+
+    database = Path(app.config["DATABASE"])
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        result = connection.execute(
+            "UPDATE work_orders SET status = ? WHERE id = ?",
+            (status, order_id),
+        )
+        if result.rowcount == 0:
+            abort(404)
+
+    return redirect(url_for("maintenance"), code=303)
 
 if __name__ == "__main__":
     app.run()
