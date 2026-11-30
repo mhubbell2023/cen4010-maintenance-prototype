@@ -40,6 +40,7 @@ def home():
                 unit TEXT NOT NULL,
                 description TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'New',
+                staff_priority TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -60,17 +61,29 @@ def maintenance():
     if database.exists():
         with closing(sqlite3.connect(database)) as connection:
             connection.row_factory = sqlite3.Row
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS triage_suggestions (
-                    order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
-                    category TEXT NOT NULL,
-                    priority TEXT NOT NULL,
-                    reason TEXT NOT NULL
-                )
-            """)
+
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                columns = connection.execute(
+                    "PRAGMA table_info(work_orders)"
+                ).fetchall()
+                if not any(column["name"] == "staff_priority" for column in columns):
+                    connection.execute(
+                        "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT"
+                    )
+
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS triage_suggestions (
+                        order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
+                        category TEXT NOT NULL,
+                        priority TEXT NOT NULL,
+                        reason TEXT NOT NULL
+                    )
+                """)
+
             orders = connection.execute("""
                 SELECT work_orders.id, unit, description, status,
-                       category, priority, reason
+                       work_orders.staff_priority, category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
                 ORDER BY work_orders.id DESC
@@ -91,17 +104,24 @@ def maintenance():
             triage_error = (
                 "AI triage is unavailable. You can still review this request manually."
             )
-
         else:
             with closing(sqlite3.connect(database)) as connection, connection:
-                connection.execute("""
+                connection.execute(
+                    """
                     INSERT INTO triage_suggestions (order_id, category, priority, reason)
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(order_id) DO UPDATE SET
                         category = excluded.category,
                         priority = excluded.priority,
                         reason = excluded.reason
-                """, (selected_id, suggestion["category"], suggestion["priority"], suggestion["reason"]))
+                    """,
+                    (
+                        selected_id,
+                        suggestion["category"],
+                        suggestion["priority"],
+                        suggestion["reason"],
+                    ),
+                )
             return redirect(url_for("maintenance"), code=303)
 
     return render_template(
@@ -132,6 +152,25 @@ def update_status(order_id):
 
     return redirect(url_for("maintenance"), code=303)
 
+@app.post("/maintenance/<int:order_id>/priority")
+def update_priority(order_id):
+    priority = request.form.get("priority")
+    if priority not in ("Low", "Medium", "High"):
+        abort(400)
+
+    database = Path(app.config["DATABASE"])
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        result = connection.execute(
+            "UPDATE work_orders SET staff_priority = ? WHERE id = ?",
+            (priority, order_id),
+        )
+        if result.rowcount == 0:
+            abort(404)
+
+    return redirect(url_for("maintenance"), code=303)
 
 if __name__ == "__main__":
     app.run()
