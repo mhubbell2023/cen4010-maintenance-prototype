@@ -42,6 +42,22 @@
                 <button type="submit">Save priority</button>
             </form>
 
+            <form method="post" action="{{ url_for('update_appointment', order_id=order['id']) }}">
+                <label for="appointment-{{ order['id'] }}">Appointment date and time</label>
+                <input
+                    type="datetime-local"
+                    id="appointment-{{ order['id'] }}"
+                    name="appointment_at"
+                    value="{{ order['appointment_at'] or '' }}"
+                    required
+                >
+                <button type="submit">Save appointment</button>
+            </form>
+
+            {% if not order["appointment_at"] %}
+            <p>Unscheduled</p>
+            {% endif %}
+
             <form method="post" action="{{ url_for('maintenance') }}">
                 <input type="hidden" name="order_id" value="{{ order['id'] }}">
                 <button type="submit">Suggest triage</button>

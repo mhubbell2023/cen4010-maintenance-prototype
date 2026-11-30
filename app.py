@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from datetime import datetime
 
 from flask import Flask, abort, redirect, render_template, request, url_for
 from openai import OpenAIError
@@ -41,6 +42,7 @@ def home():
                 description TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'New',
                 staff_priority TEXT,
+                appointment_at TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -64,12 +66,19 @@ def maintenance():
 
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                columns = connection.execute(
-                    "PRAGMA table_info(work_orders)"
-                ).fetchall()
-                if not any(column["name"] == "staff_priority" for column in columns):
+                columns = {
+                    column["name"]
+                    for column in connection.execute("PRAGMA table_info(work_orders)")
+                }
+
+                if "staff_priority" not in columns:
                     connection.execute(
                         "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT"
+                    )
+
+                if "appointment_at" not in columns:
+                    connection.execute(
+                        "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT"
                     )
 
                 connection.execute("""
@@ -83,7 +92,8 @@ def maintenance():
 
             orders = connection.execute("""
                 SELECT work_orders.id, unit, description, status,
-                       work_orders.staff_priority, category, priority, reason
+                       work_orders.staff_priority, work_orders.appointment_at,
+                       category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
                 ORDER BY work_orders.id DESC
@@ -166,6 +176,29 @@ def update_priority(order_id):
         result = connection.execute(
             "UPDATE work_orders SET staff_priority = ? WHERE id = ?",
             (priority, order_id),
+        )
+        if result.rowcount == 0:
+            abort(404)
+
+    return redirect(url_for("maintenance"), code=303)
+
+@app.post("/maintenance/<int:order_id>/appointment")
+def update_appointment(order_id):
+    appointment = request.form.get("appointment_at", "").strip()
+
+    try:
+        appointment_at = datetime.strptime(appointment, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        abort(400, description="Enter a valid appointment date and time.")
+
+    database = Path(app.config["DATABASE"])
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        result = connection.execute(
+            "UPDATE work_orders SET appointment_at = ? WHERE id = ?",
+            (appointment_at.isoformat(timespec="minutes"), order_id),
         )
         if result.rowcount == 0:
             abort(404)
