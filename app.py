@@ -3,6 +3,9 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from flask import Flask, abort, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash
+import os
 
 from flask import Flask, abort, redirect, render_template, request, url_for
 from openai import OpenAIError
@@ -11,6 +14,13 @@ from triage import suggest_triage
 
 app = Flask(__name__)
 app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
+app.config.update(
+    SECRET_KEY=os.environ.get("FLASK_SECRET_KEY"),
+    STAFF_USERNAME=os.environ.get("STAFF_USERNAME", "staff"),
+    STAFF_PASSWORD_HASH=os.environ.get("STAFF_PASSWORD_HASH"),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 
 
 def ensure_work_orders_schema(connection):
@@ -47,6 +57,55 @@ def ensure_work_orders_schema(connection):
         if column not in columns:
             connection.execute(statement)
 
+@app.before_request
+def require_staff_login():
+    staff_routes = {
+        "maintenance",
+        "update_status",
+        "update_priority",
+        "update_appointment",
+    }
+
+    if request.endpoint in staff_routes and not session.get("staff_signed_in"):
+        if request.method == "GET":
+            return redirect(url_for("staff_login"))
+        abort(403)
+
+
+@app.route("/staff/login", methods=["GET", "POST"])
+def staff_login():
+    if session.get("staff_signed_in"):
+        return redirect(url_for("maintenance"))
+
+    if request.method == "POST":
+        password_hash = app.config["STAFF_PASSWORD_HASH"]
+        if not app.secret_key or not password_hash:
+            return render_template(
+                "staff_login.html",
+                error="Staff sign-in is unavailable. Check the server configuration.",
+            ), 503
+
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        if username == app.config["STAFF_USERNAME"] and check_password_hash(
+            password_hash, password
+        ):
+            session.clear()
+            session["staff_signed_in"] = True
+            return redirect(url_for("maintenance"), code=303)
+
+        return render_template(
+            "staff_login.html", error="Incorrect username or password."
+        ), 401
+
+    return render_template("staff_login.html")
+
+
+@app.post("/staff/logout")
+def staff_logout():
+    session.clear()
+    return redirect(url_for("staff_login"), code=303)
 
 @app.route("/", methods=["GET", "POST"])
 def home():

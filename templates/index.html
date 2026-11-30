@@ -8,6 +8,7 @@
 <body>
     <main>
         <h1>Submit a maintenance request</h1>
+        <p><a href="{{ url_for('staff_login') }}">Staff sign in</a></p>
 
         {% if request_id %}
         <p role="status">Request #{{ request_id }} was submitted.</p>
