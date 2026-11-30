@@ -3,10 +3,11 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     <title>Maintenance dashboard | WorkOrder Hub</title>
 </head>
 <body>
-    <main>
+    <main class="maintenance-dashboard">
         <h1>Maintenance dashboard</h1>
         <p><a href="{{ url_for('home') }}">Submit a request</a></p>
 
