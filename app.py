@@ -60,14 +60,23 @@ def maintenance():
     if database.exists():
         with closing(sqlite3.connect(database)) as connection:
             connection.row_factory = sqlite3.Row
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS triage_suggestions (
+                    order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
+                    category TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    reason TEXT NOT NULL
+                )
+            """)
             orders = connection.execute("""
-                SELECT id, unit, description, status
+                SELECT work_orders.id, unit, description, status,
+                       category, priority, reason
                 FROM work_orders
-                ORDER BY id DESC
+                LEFT JOIN triage_suggestions ON order_id = work_orders.id
+                ORDER BY work_orders.id DESC
             """).fetchall()
 
     selected_id = None
-    suggestion = None
     triage_error = None
 
     if request.method == "POST":
@@ -83,11 +92,22 @@ def maintenance():
                 "AI triage is unavailable. You can still review this request manually."
             )
 
+        else:
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("""
+                    INSERT INTO triage_suggestions (order_id, category, priority, reason)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(order_id) DO UPDATE SET
+                        category = excluded.category,
+                        priority = excluded.priority,
+                        reason = excluded.reason
+                """, (selected_id, suggestion["category"], suggestion["priority"], suggestion["reason"]))
+            return redirect(url_for("maintenance"), code=303)
+
     return render_template(
         "maintenance.html",
         orders=orders,
         selected_id=selected_id,
-        suggestion=suggestion,
         triage_error=triage_error,
     )
 

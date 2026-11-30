@@ -32,15 +32,15 @@
                 <button type="submit">Suggest triage</button>
             </form>
 
-            {% if selected_id == order["id"] %}
-                {% if suggestion %}
-                <h3>AI suggestion</h3>
-                <p>Category: {{ suggestion["category"] }}</p>
-                <p>Priority: {{ suggestion["priority"] }}</p>
-                <p>Reason: {{ suggestion["reason"] }}</p>
-                {% elif triage_error %}
-                <p role="alert">{{ triage_error }}</p>
-                {% endif %}
+            {% if order["category"] %}
+            <h3>AI suggestion</h3>
+            <p>Category: {{ order["category"] }}</p>
+            <p>Priority: {{ order["priority"] }}</p>
+            <p>Reason: {{ order["reason"] }}</p>
+            {% endif %}
+
+            {% if selected_id == order["id"] and triage_error %}
+            <p role="alert">{{ triage_error }}</p>
             {% endif %}
         </article>
         {% else %}
