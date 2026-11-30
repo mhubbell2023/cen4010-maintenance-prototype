@@ -105,3 +105,30 @@ class WorkOrderTests(unittest.TestCase):
                 self.assertEqual(dashboard.status_code, 200)
                 self.assertIn(b'value="Medium" selected', dashboard.data)
                 self.assertIn(b"Priority: High", dashboard.data)
+
+    def test_appointment_survives_dashboard_reload(self):
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "test_work_orders.sqlite3"
+            appointment = "2026-12-03T14:30"
+
+            with patch.dict(app.config, {"TESTING": True, "DATABASE": database}):
+                client = app.test_client()
+
+                response = client.post(
+                    "/",
+                    data={"unit": "203", "description": "Kitchen sink leak."},
+                )
+                self.assertEqual(response.status_code, 303)
+
+                # Open the dashboard as staff before submitting the form.
+                self.assertEqual(client.get("/maintenance").status_code, 200)
+
+                response = client.post(
+                    "/maintenance/1/appointment",
+                    data={"appointment_at": appointment},
+                )
+                self.assertEqual(response.status_code, 303)
+
+                dashboard = client.get("/maintenance")
+                self.assertEqual(dashboard.status_code, 200)
+                self.assertIn(f'value="{appointment}"'.encode(), dashboard.data)
