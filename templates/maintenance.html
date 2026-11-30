@@ -12,7 +12,23 @@
 
         {% for order in orders %}
         <article>
-            <h2>Request #{{ order["id"] }} · Unit {{ order["unit"] }}</h2>
+            <h2>
+                Request #{{ order["id"] }}
+                {% if order["title"] %} · {{ order["title"] }}{% endif %}
+            </h2>
+            <p>
+                {% if order["resident_name"] %}{{ order["resident_name"] }} · {% endif %}
+                Unit {{ order["unit"] }}
+            </p>
+
+            {% if order["resident_phone"] %}
+            <p>Phone: {{ order["resident_phone"] }}</p>
+            {% endif %}
+
+            {% if order["resident_email"] %}
+            <p>Email: {{ order["resident_email"] }}</p>
+            {% endif %}
+
             <p>{{ order["description"] }}</p>
 
             <form method="post" action="{{ url_for('update_status', order_id=order['id']) }}">

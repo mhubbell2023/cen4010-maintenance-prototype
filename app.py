@@ -1,7 +1,8 @@
+import re
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
 from flask import Flask, abort, redirect, render_template, request, url_for
 from openai import OpenAIError
@@ -12,6 +13,41 @@ app = Flask(__name__)
 app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
 
 
+def ensure_work_orders_schema(connection):
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS work_orders (
+            id INTEGER PRIMARY KEY,
+            resident_name TEXT,
+            resident_phone TEXT,
+            resident_email TEXT,
+            title TEXT,
+            unit TEXT NOT NULL,
+            description TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'New',
+            staff_priority TEXT,
+            appointment_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Add nullable fields to databases created before these features.
+    columns = {
+        column[1] for column in connection.execute("PRAGMA table_info(work_orders)")
+    }
+    migrations = {
+        "resident_name": "ALTER TABLE work_orders ADD COLUMN resident_name TEXT",
+        "resident_phone": "ALTER TABLE work_orders ADD COLUMN resident_phone TEXT",
+        "resident_email": "ALTER TABLE work_orders ADD COLUMN resident_email TEXT",
+        "title": "ALTER TABLE work_orders ADD COLUMN title TEXT",
+        "staff_priority": "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT",
+        "appointment_at": "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT",
+    }
+
+    for column, statement in migrations.items():
+        if column not in columns:
+            connection.execute(statement)
+
+
 @app.route("/", methods=["GET", "POST"])
 def home():
     if request.method == "GET":
@@ -20,13 +56,40 @@ def home():
             request_id=request.args.get("submitted", type=int),
         )
 
+    resident_name = request.form.get("resident_name", "").strip()
+    resident_phone = request.form.get("resident_phone", "").strip()
+    resident_email = request.form.get("resident_email", "").strip()
+    title = request.form.get("title", "").strip()
     unit = request.form.get("unit", "").strip()
     description = request.form.get("description", "").strip()
 
-    if not unit or not description or len(unit) > 30 or len(description) > 2000:
+    error = None
+    if not (
+        1 <= len(resident_name) <= 100
+        and 1 <= len(title) <= 100
+        and 1 <= len(unit) <= 30
+        and 1 <= len(description) <= 2000
+    ):
+        error = (
+            "Enter a resident name and title (up to 100 characters each), "
+            "a unit (up to 30), and a description (up to 2,000)."
+        )
+    elif len(resident_phone) > 30:
+        error = "Keep the optional phone number to 30 characters or fewer."
+    elif resident_email and (
+        len(resident_email) > 254
+        or re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", resident_email) is None
+    ):
+        error = "Enter a valid email address or leave it blank."
+
+    if error:
         return render_template(
             "index.html",
-            error="Enter a unit (up to 30 characters) and a description (up to 2,000 characters).",
+            error=error,
+            resident_name=resident_name,
+            resident_phone=resident_phone,
+            resident_email=resident_email,
+            title=title,
             unit=unit,
             description=description,
         ), 400
@@ -35,20 +98,24 @@ def home():
     database.parent.mkdir(parents=True, exist_ok=True)
 
     with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS work_orders (
-                id INTEGER PRIMARY KEY,
-                unit TEXT NOT NULL,
-                description TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'New',
-                staff_priority TEXT,
-                appointment_at TEXT,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
         cursor = connection.execute(
-            "INSERT INTO work_orders (unit, description) VALUES (?, ?)",
-            (unit, description),
+            """
+            INSERT INTO work_orders (
+                resident_name, resident_phone, resident_email, title, unit, description
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                resident_name,
+                resident_phone or None,
+                resident_email or None,
+                title,
+                unit,
+                description,
+            ),
         )
         request_id = cursor.lastrowid
 
@@ -66,21 +133,7 @@ def maintenance():
 
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                columns = {
-                    column["name"]
-                    for column in connection.execute("PRAGMA table_info(work_orders)")
-                }
-
-                if "staff_priority" not in columns:
-                    connection.execute(
-                        "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT"
-                    )
-
-                if "appointment_at" not in columns:
-                    connection.execute(
-                        "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT"
-                    )
-
+                ensure_work_orders_schema(connection)
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS triage_suggestions (
                         order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
@@ -91,8 +144,8 @@ def maintenance():
                 """)
 
             orders = connection.execute("""
-                SELECT work_orders.id, unit, description, status,
-                       work_orders.staff_priority, work_orders.appointment_at,
+                SELECT work_orders.id, resident_name, resident_phone, resident_email,
+                       title, unit, description, status, staff_priority, appointment_at,
                        category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
@@ -109,6 +162,7 @@ def maintenance():
             abort(404)
 
         try:
+            # Only the issue description goes to the AI service.
             suggestion = suggest_triage(order["description"])
         except (OpenAIError, KeyError, ValueError):
             triage_error = (
@@ -162,6 +216,7 @@ def update_status(order_id):
 
     return redirect(url_for("maintenance"), code=303)
 
+
 @app.post("/maintenance/<int:order_id>/priority")
 def update_priority(order_id):
     priority = request.form.get("priority")
@@ -173,6 +228,8 @@ def update_priority(order_id):
         abort(404)
 
     with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
         result = connection.execute(
             "UPDATE work_orders SET staff_priority = ? WHERE id = ?",
             (priority, order_id),
@@ -181,6 +238,7 @@ def update_priority(order_id):
             abort(404)
 
     return redirect(url_for("maintenance"), code=303)
+
 
 @app.post("/maintenance/<int:order_id>/appointment")
 def update_appointment(order_id):
@@ -196,6 +254,8 @@ def update_appointment(order_id):
         abort(404)
 
     with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
         result = connection.execute(
             "UPDATE work_orders SET appointment_at = ? WHERE id = ?",
             (appointment_at.isoformat(timespec="minutes"), order_id),
@@ -204,6 +264,7 @@ def update_appointment(order_id):
             abort(404)
 
     return redirect(url_for("maintenance"), code=303)
+
 
 if __name__ == "__main__":
     app.run()
