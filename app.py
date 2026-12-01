@@ -181,8 +181,48 @@ def home():
     return redirect(url_for("home", submitted=request_id), code=303)
 
 
+SORT_OPTIONS = {
+    "newest": ("Newest request", "work_orders.id DESC"),
+    "oldest": ("Oldest request", "work_orders.id ASC"),
+    "priority": ("Highest staff priority", "CASE staff_priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END, created_at ASC, work_orders.id ASC"),
+    "appointment": ("Earliest appointment", "CASE WHEN appointment_at IS NULL OR appointment_at = '' THEN 1 ELSE 0 END, appointment_at ASC, work_orders.id ASC"),
+}
+FILTER_OPTIONS = {
+    "all": "All requests",
+    "review": "Awaiting staff review",
+    "unscheduled": "Awaiting scheduling",
+    "scheduled": "Scheduled",
+}
+
+
+def dashboard_view():
+    sort = request.args.get("sort", "newest")
+    filter_by = request.args.get("filter", "all")
+    return (sort if sort in SORT_OPTIONS else "newest",
+            filter_by if filter_by in FILTER_OPTIONS else "all")
+
+
+def dashboard_redirect():
+    sort, filter_by = dashboard_view()
+    return redirect(url_for("maintenance", sort=sort, filter=filter_by), code=303)
+
+
+def matches_filter(order, filter_by):
+    active = order["status"] != "Completed"
+    reviewed = order["staff_priority"] in ("High", "Medium", "Low")
+    scheduled = bool(order["appointment_at"])
+
+    return {
+        "all": True,
+        "review": active and not reviewed,
+        "unscheduled": active and reviewed and not scheduled,
+        "scheduled": active and scheduled,
+    }[filter_by]
+
+
 @app.route("/maintenance", methods=["GET", "POST"])
 def maintenance():
+    sort, filter_by = dashboard_view()
     database = Path(app.config["DATABASE"])
     orders = []
 
@@ -202,13 +242,13 @@ def maintenance():
                     )
                 """)
 
-            orders = connection.execute("""
+            orders = connection.execute(f"""
                 SELECT work_orders.id, resident_name, resident_phone, resident_email,
                        title, unit, description, status, staff_priority, appointment_at,
                        category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
-                ORDER BY work_orders.id DESC
+                ORDER BY {SORT_OPTIONS[sort][1]}
             """).fetchall()
 
     selected_id = None
@@ -245,11 +285,16 @@ def maintenance():
                         suggestion["reason"],
                     ),
                 )
-            return redirect(url_for("maintenance"), code=303)
+            return dashboard_redirect()
 
     return render_template(
         "maintenance.html",
-        orders=orders,
+        orders=[order for order in orders if matches_filter(order, filter_by)],
+        total_orders=len(orders),
+        sort=sort,
+        filter_by=filter_by,
+        sort_options=SORT_OPTIONS,
+        filter_options=FILTER_OPTIONS,
         selected_id=selected_id,
         triage_error=triage_error,
     )
@@ -273,7 +318,7 @@ def update_status(order_id):
         if result.rowcount == 0:
             abort(404)
 
-    return redirect(url_for("maintenance"), code=303)
+    return dashboard_redirect()
 
 
 @app.post("/maintenance/<int:order_id>/priority")
@@ -296,7 +341,7 @@ def update_priority(order_id):
         if result.rowcount == 0:
             abort(404)
 
-    return redirect(url_for("maintenance"), code=303)
+    return dashboard_redirect()
 
 
 @app.post("/maintenance/<int:order_id>/appointment")
@@ -322,7 +367,7 @@ def update_appointment(order_id):
         if result.rowcount == 0:
             abort(404)
 
-    return redirect(url_for("maintenance"), code=303)
+    return dashboard_redirect()
 
 
 if __name__ == "__main__":
