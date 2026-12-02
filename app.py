@@ -91,6 +91,38 @@ def ensure_work_orders_schema(connection):
         ON resident_updates(order_id)
     """)
 
+def ensure_triage_suggestions_schema(connection):
+    """Create the AI triage table and migrate older databases."""
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS triage_suggestions (
+            order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
+            category TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            external_specialist TEXT,
+            specialist_type TEXT
+        )
+    """)
+
+    # Preserve existing suggestions while supporting new AI fields.
+    columns = {
+        column[1]
+        for column in connection.execute(
+            "PRAGMA table_info(triage_suggestions)"
+        )
+    }
+
+    migrations = {
+        "external_specialist":
+            "ALTER TABLE triage_suggestions ADD COLUMN external_specialist TEXT",
+        "specialist_type":
+            "ALTER TABLE triage_suggestions ADD COLUMN specialist_type TEXT",
+    }
+
+    for column, statement in migrations.items():
+        if column not in columns:
+            connection.execute(statement)
+
 @app.before_request
 def require_staff_login():
     staff_routes = {
@@ -455,19 +487,14 @@ def maintenance():
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 ensure_work_orders_schema(connection)
-                connection.execute("""
-                    CREATE TABLE IF NOT EXISTS triage_suggestions (
-                        order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
-                        category TEXT NOT NULL,
-                        priority TEXT NOT NULL,
-                        reason TEXT NOT NULL
-                    )
-                """)
+                ensure_triage_suggestions_schema(connection)
 
             orders = connection.execute(f"""
-                SELECT work_orders.id, resident_name, resident_phone, resident_email,
-                    title, unit, description, status, staff_priority, appointment_at,
-                    assigned_technician, image_filename, category, priority, reason
+                SELECT work_orders.id, resident_name, resident_phone,
+                    resident_email, title, unit, description, status,
+                    staff_priority, appointment_at, assigned_technician,
+                    image_filename, category, priority, reason,
+                    external_specialist, specialist_type
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
                 WHERE work_orders.archived_at IS NULL
@@ -481,40 +508,77 @@ def maintenance():
 
     if request.method == "POST":
         selected_id = request.form.get("order_id", type=int)
-        order = next((order for order in orders if order["id"] == selected_id), None)
+        order = next(
+            (order for order in orders if order["id"] == selected_id),
+            None,
+        )
+
         if order is None:
             abort(404)
 
         try:
             # Only the issue description goes to the AI service.
             suggestion = suggest_triage(order["description"])
+
         except (OpenAIError, KeyError, ValueError):
             triage_error = (
-                "AI triage is unavailable. You can still review this request manually."
+                "AI triage is unavailable. "
+                "You can still review this request manually."
             )
+
         else:
             with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                # Ensure the request has not been archived during AI processing.
+                active_order = connection.execute(
+                    """
+                    SELECT id FROM work_orders
+                    WHERE id = ? AND archived_at IS NULL
+                    """,
+                    (selected_id,),
+                ).fetchone()
+
+                if active_order is None:
+                    abort(409, description="Request is no longer active.")
+
+                # Save advisory AI results separately from staff decisions.
                 connection.execute(
                     """
-                    INSERT INTO triage_suggestions (order_id, category, priority, reason)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO triage_suggestions (
+                        order_id,
+                        category,
+                        priority,
+                        reason,
+                        external_specialist,
+                        specialist_type
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(order_id) DO UPDATE SET
                         category = excluded.category,
                         priority = excluded.priority,
-                        reason = excluded.reason
+                        reason = excluded.reason,
+                        external_specialist = excluded.external_specialist,
+                        specialist_type = excluded.specialist_type
                     """,
                     (
                         selected_id,
                         suggestion["category"],
                         suggestion["priority"],
                         suggestion["reason"],
+                        suggestion["external_specialist"],
+                        suggestion["specialist_type"],
                     ),
                 )
+
             return dashboard_redirect()
 
     return render_template(
         "maintenance.html",
-        orders=[order for order in orders if matches_filter(order, filter_by)],
+        orders=[
+            order for order in orders
+            if matches_filter(order, filter_by)
+        ],
         total_orders=len(orders),
         sort=sort,
         filter_by=filter_by,
@@ -524,7 +588,6 @@ def maintenance():
         triage_error=triage_error,
         updates_by_order=updates_by_order,
     )
-
 
 @app.post("/maintenance/<int:order_id>/status")
 def update_status(order_id):
@@ -718,24 +781,23 @@ def archived_requests():
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 ensure_work_orders_schema(connection)
+                ensure_triage_suggestions_schema(connection)
 
-                connection.execute("""
-                    CREATE TABLE IF NOT EXISTS triage_suggestions (
-                        order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
-                        category TEXT NOT NULL,
-                        priority TEXT NOT NULL,
-                        reason TEXT NOT NULL
-                    )
-                """)
-
+            # Retrieve archived requests and their AI recommendations.
             orders = connection.execute("""
-                SELECT work_orders.*, category, priority, reason
+                SELECT work_orders.*, category, priority, reason,
+                       external_specialist, specialist_type
                 FROM work_orders
                 LEFT JOIN triage_suggestions
                     ON order_id = work_orders.id
                 WHERE archived_at IS NOT NULL
                 ORDER BY archived_at DESC, work_orders.id DESC
             """).fetchall()
+
+    return render_template(
+        "archived_requests.html",
+        orders=orders,
+    )
 
     return render_template(
         "archived_requests.html",

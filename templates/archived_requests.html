@@ -66,6 +66,27 @@
             <p>Category: {{ order["category"] }}</p>
             <p>Priority: {{ order["priority"] }}</p>
             <p>Reason: {{ order["reason"] }}</p>
+            {% if order["external_specialist"] %}
+    <p>
+        <strong>External specialist:</strong>
+        {{ order["external_specialist"] }}
+    </p>
+
+    {% if order["specialist_type"] != "None" %}
+        <p>
+            <strong>Recommended specialist:</strong>
+            {{ order["specialist_type"] }}
+        </p>
+    {% endif %}
+{% else %}
+    <p>
+        <strong>External specialist:</strong> Not yet assessed
+    </p>
+{% endif %}
+
+<p>
+    <small>AI recommendations are advisory and require staff review.</small>
+</p>
             {% endif %}
 
             <p>Created: {{ order["created_at"] }}</p>
