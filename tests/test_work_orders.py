@@ -369,6 +369,216 @@ class WorkOrderTests(unittest.TestCase):
         self.assertIn(b"2026-12-04T10:30", dashboard.data)
         self.assertIn(b'value="In Progress" selected', dashboard.data)
 
+    def test_archive_completed_request(self):
+        order_id = self.create_request(
+            "Completed plumbing repair",
+            status="Completed",
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        dashboard = self.client.get("/maintenance")
+        self.assertNotIn(
+            b"Completed plumbing repair", dashboard.data
+        )
+
+        archived = self.client.get("/maintenance/archived")
+        self.assertEqual(archived.status_code, 200)
+        self.assertIn(
+            b"Completed plumbing repair", archived.data
+        )
+
+    def test_cannot_archive_incomplete_request(self):
+        for status in ("New", "In Progress"):
+            with self.subTest(status=status):
+                title = f"Unfinished repair - {status}"
+
+                order_id = self.create_request(
+                    title,
+                    status=status,
+                )
+
+                response = self.client.post(
+                    f"/maintenance/{order_id}/archive"
+                )
+                self.assertEqual(response.status_code, 400)
+
+                dashboard = self.client.get("/maintenance")
+                self.assertIn(title.encode(), dashboard.data)
+
+                archived = self.client.get("/maintenance/archived")
+                self.assertNotIn(title.encode(), archived.data)
+
+    def test_restore_archived_request(self):
+        order_id = self.create_request(
+            "Restorable repair",
+            status="Completed",
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/restore"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        dashboard = self.client.get("/maintenance")
+        self.assertIn(b"Restorable repair", dashboard.data)
+        self.assertIn(b'value="Completed" selected', dashboard.data)
+
+        archived = self.client.get("/maintenance/archived")
+        self.assertNotIn(b"Restorable repair", archived.data)
+
+
+    def test_archived_request_preserves_data(self):
+        order_id = self.create_request(
+            "Kitchen plumbing repair",
+            priority="Medium",
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/appointment",
+            data={
+                "appointment_at": "2026-12-04T10:30",
+                "assigned_technician": "John Smith",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+
+        with patch("app.suggest_triage", return_value=self.suggestion):
+            response = self.client.post(
+                "/maintenance",
+                data={"order_id": order_id},
+            )
+            self.assertEqual(response.status_code, 303)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/status",
+            data={"status": "Completed"},
+        )
+        self.assertEqual(response.status_code, 303)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        archived = self.client.get("/maintenance/archived")
+
+        self.assertIn(b"Kitchen plumbing repair", archived.data)
+        self.assertIn(b"Water is pooling under the sink.", archived.data)
+        self.assertIn(b"Medium", archived.data)
+        self.assertIn(b"2026-12-04T10:30", archived.data)
+        self.assertIn(b"John Smith", archived.data)
+        self.assertIn(b"Plumbing", archived.data)
+        self.assertIn(b"High", archived.data)
+        self.assertIn(
+            self.suggestion["reason"].encode(),
+            archived.data,
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/restore"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        dashboard = self.client.get("/maintenance")
+
+        self.assertIn(b"Kitchen plumbing repair", dashboard.data)
+        self.assertIn(b"John Smith", dashboard.data)
+        self.assertIn(b"2026-12-04T10:30", dashboard.data)
+        self.assertIn(
+            self.suggestion["reason"].encode(),
+            dashboard.data,
+        )
+
+    def test_archived_request_cannot_be_modified(self):
+        order_id = self.create_request(
+            "Protected archived repair",
+            priority="Medium",
+            status="Completed",
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/status",
+            data={"status": "In Progress"},
+        )
+        self.assertEqual(response.status_code, 404)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/priority",
+            data={"priority": "High"},
+        )
+        self.assertEqual(response.status_code, 404)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/appointment",
+            data={
+                "appointment_at": "2026-12-05T12:00",
+                "assigned_technician": "Another Technician",
+            },
+        )
+        self.assertEqual(response.status_code, 404)
+
+        with patch("app.suggest_triage") as mock_triage:
+            response = self.client.post(
+                "/maintenance",
+                data={"order_id": order_id},
+            )
+            self.assertEqual(response.status_code, 404)
+            mock_triage.assert_not_called()
+
+        archived = self.client.get("/maintenance/archived")
+
+        self.assertIn(b"Status: Completed", archived.data)
+        self.assertIn(b"Final priority: Medium", archived.data)
+        self.assertNotIn(b"Another Technician", archived.data)
+
+    def test_archive_routes_require_authentication(self):
+        order_id = self.create_request(
+            "Restricted maintenance record",
+            status="Completed",
+        )
+
+        unauthenticated_client = app.test_client()
+
+        response = unauthenticated_client.get(
+            "/maintenance/archived"
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/staff/login", response.location)
+
+        response = unauthenticated_client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        response = unauthenticated_client.post(
+            f"/maintenance/{order_id}/restore"
+        )
+        self.assertEqual(response.status_code, 403)
+
+        archived = self.client.get("/maintenance/archived")
+        self.assertIn(
+            b"Restricted maintenance record", archived.data
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
