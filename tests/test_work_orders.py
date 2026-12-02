@@ -1,8 +1,13 @@
 
 import unittest
+import sqlite3
+from contextlib import closing
+from io import BytesIO
+from PIL import Image
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
 
 from app import app
 
@@ -16,6 +21,7 @@ class WorkOrderTests(unittest.TestCase):
             patch.dict(app.config, {
                 "TESTING": True,
                 "DATABASE": database,
+                "UPLOAD_FOLDER": Path(folder) / "uploads",
                 "SECRET_KEY": "test-secret-key",
             })
         )
@@ -207,11 +213,11 @@ class WorkOrderTests(unittest.TestCase):
         self.assertLess(low, unassigned)
 
     def test_sort_ignores_ai_priority(self):
-        first = self.create_request(
-            "Staff low priority", priority="Low"
-        )
         second = self.create_request(
             "Staff high priority", priority="High"
+        )
+        first = self.create_request(
+            "Staff low priority", priority="Low"
         )
 
         with patch("app.suggest_triage", return_value={
@@ -578,6 +584,124 @@ class WorkOrderTests(unittest.TestCase):
         self.assertIn(
             b"Restricted maintenance record", archived.data
         )
+
+
+    # Image upload and access tests
+    def create_test_image(self):
+        stream = BytesIO()
+        with Image.new("RGB", (100, 100), color="blue") as image:
+            image.save(stream, format="PNG")
+        stream.seek(0)
+        return stream
+
+    def create_request_with_image(self):
+        response = self.client.post("/", data={
+            **self.request_data,
+            "image": (self.create_test_image(), "test.png"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 303)
+        return int(response.location.split("submitted=")[1])
+
+    def test_submit_request_with_image(self):
+        order_id = self.create_request_with_image()
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            result = connection.execute(
+                "SELECT image_filename FROM work_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+        self.assertIsNotNone(result)
+        self.assertIsNotNone(result[0])
+        self.assertTrue(result[0].endswith(".jpg"))
+        image_path = Path(app.config["UPLOAD_FOLDER"]) / result[0]
+        self.assertTrue(image_path.is_file())
+        with Image.open(image_path) as image:
+            self.assertEqual(image.format, "JPEG")
+            image.verify()
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(f"/maintenance/{order_id}/image".encode(), dashboard.data)
+        with patch("app.suggest_triage", return_value=self.suggestion) as triage:
+            response = self.client.post("/maintenance", data={"order_id": order_id})
+            self.assertEqual(response.status_code, 303)
+            triage.assert_called_once_with(self.request_data["description"])
+
+    def test_submit_request_without_image(self):
+        order_id = self.create_request("Request without photo")
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            result = connection.execute(
+                "SELECT image_filename FROM work_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+        self.assertIsNotNone(result)
+        self.assertIsNone(result[0])
+
+    def test_reject_invalid_image(self):
+        response = self.client.post("/", data={
+            **self.request_data,
+            "image": (BytesIO(b"This is not an image"), "fake.jpg"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"Upload a valid image file", response.data)
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertNotIn(b"Kitchen sink leak", dashboard.data)
+        folder = Path(app.config["UPLOAD_FOLDER"])
+        self.assertFalse(folder.exists() and any(folder.iterdir()))
+
+    def test_reject_oversized_image(self):
+        image = self.create_test_image()
+        image.seek(0, 2)
+        image.write(b"x" * (5 * 1024 * 1024))
+        image.seek(0)
+        response = self.client.post("/", data={
+            **self.request_data, "image": (image, "large.png"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"5 MB or smaller", response.data)
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertNotIn(b"Kitchen sink leak", dashboard.data)
+        folder = Path(app.config["UPLOAD_FOLDER"])
+        self.assertFalse(folder.exists() and any(folder.iterdir()))
+
+    def test_staff_can_view_image(self):
+        order_id = self.create_request_with_image()
+        with self.client.get(f"/maintenance/{order_id}/image") as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, "image/jpeg")
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            with Image.open(BytesIO(response.data)) as image:
+                self.assertEqual(image.format, "JPEG")
+                image.verify()
+
+    def test_image_requires_authentication(self):
+        order_id = self.create_request_with_image()
+        response = app.test_client().get(f"/maintenance/{order_id}/image")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/staff/login", response.location)
+
+    def test_missing_image_returns_404(self):
+        order_id = self.create_request("No attached photo")
+        for missing_id in (order_id, 99999):
+            with self.subTest(order_id=missing_id):
+                response = self.client.get(f"/maintenance/{missing_id}/image")
+                self.assertEqual(response.status_code, 404)
+
+    def test_image_survives_archive_and_restore(self):
+        order_id = self.create_request_with_image()
+        image_url = f"/maintenance/{order_id}/image"
+        with self.client.get(image_url) as response:
+            self.assertEqual(response.status_code, 200)
+            original_image = response.data
+        response = self.client.post(f"/maintenance/{order_id}/status", data={"status": "Completed"})
+        self.assertEqual(response.status_code, 303)
+        for action in ("archive", "restore"):
+            response = self.client.post(f"/maintenance/{order_id}/{action}")
+            self.assertEqual(response.status_code, 303)
+            with self.client.get(image_url) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, original_image)
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(image_url.encode(), dashboard.data)
 
 
 if __name__ == "__main__":
