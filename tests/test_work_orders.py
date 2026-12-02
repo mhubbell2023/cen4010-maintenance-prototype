@@ -340,6 +340,35 @@ class WorkOrderTests(unittest.TestCase):
         self.assertNotIn(b"Unscheduled repair", dashboard.data)
         self.assertNotIn(b"Completed repair", dashboard.data)
 
+    def test_technician_assignment_persists(self):
+        order_id = self.create_request("Leaking sink")
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/appointment",
+            data={
+                "appointment_at": "2026-12-04T10:30",
+                "assigned_technician": "John Smith",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"John Smith", dashboard.data)
+        self.assertIn(b"2026-12-04T10:30", dashboard.data)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/status",
+            data={"status": "In Progress"},
+        )
+        self.assertEqual(response.status_code, 303)
+
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"John Smith", dashboard.data)
+        self.assertIn(b"2026-12-04T10:30", dashboard.data)
+        self.assertIn(b'value="In Progress" selected', dashboard.data)
+
 
 if __name__ == "__main__":
     unittest.main()
