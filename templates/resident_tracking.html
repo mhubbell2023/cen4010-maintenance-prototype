@@ -48,6 +48,46 @@
             {% endif %}
         </article>
 
+                <section class="resident-updates">
+            <h2>Follow-up updates</h2>
+
+            {% for update in updates %}
+            <article class="resident-update">
+                <p>{{ update["message"] }}</p>
+                <small>Submitted (UTC): {{ update["created_at"] }}</small>
+            </article>
+            {% else %}
+            <p>No follow-up updates have been submitted.</p>
+            {% endfor %}
+
+            {% if order["status"] != "Completed" and not order["archived_at"] %}
+            <h3>Add an update</h3>
+
+            <p>
+                Provide additional information or let maintenance
+                staff know if the issue has changed.
+            </p>
+
+            <form method="post"
+                  action="{{ url_for('submit_resident_update', token=token) }}">
+
+                <p>
+                    <label for="message">Additional information</label><br>
+                    <textarea id="message"
+                              name="message"
+                              rows="4"
+                              maxlength="1000"
+                              required></textarea>
+                </p>
+
+                <button type="submit">Submit update</button>
+            </form>
+
+            {% else %}
+            <p>This request no longer accepts follow-up updates.</p>
+            {% endif %}
+        </section>
+
         <p>
             <a href="{{ url_for('home') }}">
                 Submit another maintenance request

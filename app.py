@@ -77,6 +77,20 @@ def ensure_work_orders_schema(connection):
     ON work_orders(tracking_token)
     """)
 
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS resident_updates (
+            id INTEGER PRIMARY KEY,
+            order_id INTEGER NOT NULL REFERENCES work_orders(id),
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_resident_updates_order_id
+        ON resident_updates(order_id)
+    """)
+
 @app.before_request
 def require_staff_login():
     staff_routes = {
@@ -293,18 +307,100 @@ def resident_tracking(token):
                 (token,),
             ).fetchone()
 
-    if order is None:
-        abort(404)
+        if order is None:
+            abort(404)
 
-    response = app.make_response(
-        render_template("resident_tracking.html", order=order)
-    )
+        with closing(sqlite3.connect(database)) as connection:
+            connection.row_factory = sqlite3.Row
+
+            updates = connection.execute(
+                """
+                SELECT message, created_at
+                FROM resident_updates
+                WHERE order_id = ?
+                ORDER BY id ASC
+                """,
+                (order["id"],),
+            ).fetchall()
+
+        response = app.make_response(
+            render_template(
+                "resident_tracking.html",
+                order=order,
+                updates=updates,
+                token=token,
+            )
+        )
 
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
 
     return response
+
+@app.post("/track/<token>/update")
+def submit_resident_update(token):
+    message = request.form.get("message", "").strip()
+
+    if not 1 <= len(message) <= 1000:
+        abort(400, description="Enter an update between 1 and 1,000 characters.")
+
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
+        order = connection.execute(
+            """
+            SELECT id, status, archived_at
+            FROM work_orders
+            WHERE tracking_token = ?
+            """,
+            (token,),
+        ).fetchone()
+
+        if order is None:
+            abort(404)
+
+        order_id, status, archived_at = order
+
+        if status == "Completed" or archived_at is not None:
+            abort(400, description="This request no longer accepts updates.")
+
+        connection.execute(
+            """
+            INSERT INTO resident_updates (order_id, message)
+            VALUES (?, ?)
+            """,
+            (order_id, message),
+        )
+
+    return redirect(
+        url_for("resident_tracking", token=token),
+        code=303,
+    )
+
+def get_resident_updates(connection):
+    updates_by_order = {}
+
+    updates = connection.execute(
+        """
+        SELECT order_id, message, created_at
+        FROM resident_updates
+        ORDER BY id ASC
+        """
+    ).fetchall()
+
+    for update in updates:
+        updates_by_order.setdefault(
+            update["order_id"], []
+        ).append(update)
+
+    return updates_by_order
 
 SORT_OPTIONS = {
     "newest": ("Newest request", "work_orders.id DESC"),
@@ -350,6 +446,7 @@ def maintenance():
     sort, filter_by = dashboard_view()
     database = Path(app.config["DATABASE"])
     orders = []
+    updates_by_order = {}
 
     if database.exists():
         with closing(sqlite3.connect(database)) as connection:
@@ -376,6 +473,8 @@ def maintenance():
                 WHERE work_orders.archived_at IS NULL
                 ORDER BY {SORT_OPTIONS[sort][1]}
             """).fetchall()
+
+            updates_by_order = get_resident_updates(connection)
 
     selected_id = None
     triage_error = None
@@ -423,6 +522,7 @@ def maintenance():
         filter_options=FILTER_OPTIONS,
         selected_id=selected_id,
         triage_error=triage_error,
+        updates_by_order=updates_by_order,
     )
 
 

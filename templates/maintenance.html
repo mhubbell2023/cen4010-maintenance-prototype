@@ -72,9 +72,24 @@
              style="max-width: 300px; max-height: 250px; object-fit: contain;"
              loading="lazy">
 
-            </a>
+                        </a>
         </div>
         {% endif %}
+
+            {% if updates_by_order.get(order["id"]) %}
+            <section class="resident-updates">
+                <h3>Resident follow-up updates</h3>
+
+                {% for update in updates_by_order[order["id"]] %}
+                <div class="resident-update">
+                    <p>{{ update["message"] }}</p>
+                    <small>Submitted (UTC): {{ update["created_at"] }}</small>
+                </div>
+                {% endfor %}
+            </section>
+            {% endif %}
+
+            <form method="post" action="{{ url_for('update_status', order_id=order['id'], sort=sort, filter=filter_by) }}">
 
             <form method="post" action="{{ url_for('update_status', order_id=order['id'], sort=sort, filter=filter_by) }}">
                 <label for="status-{{ order['id'] }}">Status</label>
