@@ -52,7 +52,10 @@ class WorkOrderTests(unittest.TestCase):
             "category": "Plumbing",
             "priority": "High",
             "reason": "An active leak can cause water damage.",
+            "external_specialist": "Possibly needed",
+            "specialist_type": "Plumber",
         }
+        
 
     # Request creation helper
     def create_request(self, title, priority=None,
@@ -891,6 +894,149 @@ class WorkOrderTests(unittest.TestCase):
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Original follow-up message.", dashboard.data)
         self.assertNotIn(b"Rejected archived update", dashboard.data)
+
+
+    # AI specialist recommendation integration tests
+
+    def run_mock_triage(self, order_id, suggestion=None):
+        """Generate a deterministic recommendation through the staff route."""
+        with patch("app.suggest_triage", return_value=(
+            self.suggestion if suggestion is None else suggestion
+        )):
+            response = self.client.post("/maintenance", data={"order_id": order_id})
+        self.assertEqual(response.status_code, 303)
+
+    def read_specialist(self, order_id):
+        """Read persisted specialist fields using a separate database connection."""
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            return connection.execute(
+                "SELECT external_specialist, specialist_type FROM triage_suggestions WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+
+    def test_specialist_recommendation_saved(self):
+        """Verify both specialist fields are committed to SQLite."""
+        order_id = self.create_request("Specialist persistence")
+        self.run_mock_triage(order_id)
+        self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
+
+    def test_specialist_recommendation_displayed(self):
+        """Verify a fresh dashboard request displays the saved recommendation."""
+        order_id = self.create_request("Specialist display")
+        self.run_mock_triage(order_id)
+        response = self.client.get("/maintenance")
+        self.assertEqual(response.status_code, 200)
+        for value in (b"External specialist:", b"Possibly needed", b"Recommended specialist:", b"Plumber"):
+            self.assertIn(value, response.data)
+
+    def test_no_specialist_needed(self):
+        """Show routine maintenance advice without a misleading specialist label."""
+        order_id = self.create_request("Routine repair")
+        self.run_mock_triage(order_id, {
+            **self.suggestion, "category": "General maintenance", "priority": "Low",
+            "reason": "Routine repair is sufficient.",
+            "external_specialist": "Not indicated", "specialist_type": "None",
+        })
+        response = self.client.get("/maintenance")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Not indicated", response.data)
+        self.assertNotIn(b"Recommended specialist:", response.data)
+        self.assertEqual(self.read_specialist(order_id), ("Not indicated", "None"))
+
+    def test_specialist_survives_archive_restore(self):
+        """Preserve specialist advice on both dashboards throughout the lifecycle."""
+        order_id = self.create_request("Archivable specialist advice", status="Completed")
+        self.run_mock_triage(order_id)
+        for action, page in (("archive", "/maintenance/archived"), ("restore", "/maintenance")):
+            with self.subTest(action=action):
+                self.assertEqual(self.client.post(f"/maintenance/{order_id}/{action}").status_code, 303)
+                response = self.client.get(page)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"Possibly needed", response.data)
+                self.assertIn(b"Plumber", response.data)
+                self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
+
+    def test_rerun_triage_updates_specialist(self):
+        """Replace AI advice without creating duplicate rows or changing staff priority."""
+        order_id = self.create_request("Reassessed repair", priority="Medium")
+        self.run_mock_triage(order_id)
+        self.run_mock_triage(order_id, {
+            **self.suggestion, "external_specialist": "Likely needed",
+            "specialist_type": "Licensed plumber",
+        })
+        self.assertEqual(self.read_specialist(order_id), ("Likely needed", "Licensed plumber"))
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM triage_suggestions WHERE order_id = ?", (order_id,)
+            ).fetchone()[0], 1)
+            self.assertEqual(connection.execute(
+                "SELECT staff_priority FROM work_orders WHERE id = ?", (order_id,)
+            ).fetchone()[0], "Medium")
+
+    def test_legacy_triage_migration(self):
+        """Migrate an old schema without losing advice or inventing a specialist assessment."""
+        order_id = self.create_request("Legacy repair")
+        # Reproduce the original four-column table in isolated test storage.
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection, connection:
+            connection.execute("DROP TABLE IF EXISTS triage_suggestions")
+            connection.execute("""CREATE TABLE triage_suggestions (
+                order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
+                category TEXT NOT NULL, priority TEXT NOT NULL, reason TEXT NOT NULL
+            )""")
+            connection.execute("INSERT INTO triage_suggestions VALUES (?, ?, ?, ?)",
+                (order_id, "Plumbing", "High", "Legacy leak advice."))
+        response = self.client.get("/maintenance")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Not yet assessed", response.data)
+        self.assertIn(b"Legacy leak advice.", response.data)
+        self.assertEqual(self.read_specialist(order_id), (None, None))
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT category, priority, reason FROM triage_suggestions WHERE order_id = ?", (order_id,)
+            ).fetchone(), ("Plumbing", "High", "Legacy leak advice."))
+        # Rerunning triage fills the migrated columns normally.
+        self.run_mock_triage(order_id)
+        self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
+
+    def test_specialist_not_visible_to_resident(self):
+        """Keep internal AI recommendations out of resident tracking and protect staff routes."""
+        resident, order_id, url = self.create_tracked_request()
+        self.run_mock_triage(order_id)
+        response = resident.get(url)
+        self.assertEqual(response.status_code, 200)
+        for value in (b"External specialist:", b"Possibly needed", b"Plumber", self.suggestion["reason"].encode()):
+            self.assertNotIn(value, response.data)
+        self.assertEqual(resident.get("/maintenance").status_code, 302)
+        with patch("app.suggest_triage") as triage:
+            self.assertEqual(resident.post("/maintenance", data={"order_id": order_id}).status_code, 403)
+            triage.assert_not_called()
+
+    def test_failed_triage_preserves_existing_suggestion(self):
+        """Keep previous advice and manual controls available when AI validation fails."""
+        order_id = self.create_request("AI failure recovery")
+        self.run_mock_triage(order_id)
+        with patch("app.suggest_triage", side_effect=ValueError("Invalid AI output")):
+            response = self.client.post("/maintenance", data={"order_id": order_id})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"AI triage is unavailable", response.data)
+        self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
+        self.assertEqual(self.client.post(f"/maintenance/{order_id}/priority", data={"priority": "Low"}).status_code, 303)
+
+    def test_triage_rejects_request_archived_during_processing(self):
+        """Reject stale AI writes if a completed request is archived during the API call."""
+        order_id = self.create_request("Concurrent archive", status="Completed")
+        self.run_mock_triage(order_id)
+
+        def archive_during_triage(description):
+            # Simulate a concurrent staff action using a separate connection.
+            with closing(sqlite3.connect(app.config["DATABASE"])) as connection, connection:
+                connection.execute("UPDATE work_orders SET archived_at = CURRENT_TIMESTAMP WHERE id = ?", (order_id,))
+            return {**self.suggestion, "external_specialist": "Likely needed"}
+
+        with patch("app.suggest_triage", side_effect=archive_during_triage):
+            response = self.client.post("/maintenance", data={"order_id": order_id})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
 
 
 if __name__ == "__main__":
