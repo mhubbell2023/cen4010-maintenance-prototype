@@ -8,6 +8,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import os
 from flask import send_from_directory
 from image_upload import prepare_image
+import secrets
 
 
 from flask import Flask, abort, redirect, render_template, request, url_for
@@ -44,11 +45,12 @@ def ensure_work_orders_schema(connection):
             appointment_at TEXT,
             assigned_technician TEXT,
             image_filename TEXT,
+            tracking_token TEXT,
             archived_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """)
-
+    """
+    )
     # Add nullable fields to databases created before these features.
     columns = {
         column[1] for column in connection.execute("PRAGMA table_info(work_orders)")
@@ -63,11 +65,17 @@ def ensure_work_orders_schema(connection):
         "assigned_technician": "ALTER TABLE work_orders ADD COLUMN assigned_technician TEXT",
         "archived_at": "ALTER TABLE work_orders ADD COLUMN archived_at TEXT",
         "image_filename": "ALTER TABLE work_orders ADD COLUMN image_filename TEXT",
+        "tracking_token": "ALTER TABLE work_orders ADD COLUMN tracking_token TEXT",
     }
 
     for column, statement in migrations.items():
         if column not in columns:
             connection.execute(statement)
+
+    connection.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_tracking_token
+    ON work_orders(tracking_token)
+    """)
 
 @app.before_request
 def require_staff_login():
@@ -126,10 +134,30 @@ def staff_logout():
 @app.route("/", methods=["GET", "POST"])
 def home():
     if request.method == "GET":
-        return render_template(
-            "index.html",
-            request_id=request.args.get("submitted", type=int),
+        request_id = request.args.get("submitted", type=int)
+        tracking_url = None
+
+        submitted = session.get("submitted_request")
+
+        if submitted and submitted["id"] == request_id:
+            tracking_url = url_for(
+                "resident_tracking",
+                token=submitted["token"],
+            )
+            
+
+        response = app.make_response(
+            render_template(
+                "index.html",
+                request_id=request_id,
+                tracking_url=tracking_url,
+            )
         )
+
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+
+        return response
 
     resident_name = request.form.get("resident_name", "").strip()
     resident_phone = request.form.get("resident_phone", "").strip()
@@ -181,6 +209,7 @@ def home():
             description=description,
         ), 400
 
+    tracking_token = secrets.token_urlsafe(32)
     database = Path(app.config["DATABASE"])
     database.parent.mkdir(parents=True, exist_ok=True)
 
@@ -207,21 +236,22 @@ def home():
                     title,
                     unit,
                     description,
-                    image_filename
+                    image_filename,
+                    tracking_token
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resident_name,
-                    resident_phone or None,
-                    resident_email or None,
+                    resident_phone,
+                    resident_email,
                     title,
                     unit,
                     description,
                     image_filename,
+                    tracking_token,
                 ),
             )
-
             request_id = cursor.lastrowid
 
     except (OSError, sqlite3.Error):
@@ -231,8 +261,50 @@ def home():
         app.logger.exception("Failed to save maintenance request.")
         abort(500, description="Unable to save maintenance request.")
 
+    session["submitted_request"] = {
+        "id": request_id,
+        "token": tracking_token,
+    }
+
     return redirect(url_for("home", submitted=request_id), code=303)
 
+
+@app.get("/track/<token>")
+def resident_tracking(token):
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection:
+        connection.row_factory = sqlite3.Row
+
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            ensure_work_orders_schema(connection)
+
+            order = connection.execute(
+                """
+                SELECT id, title, unit, description, status,
+                       appointment_at, created_at, archived_at
+                FROM work_orders
+                WHERE tracking_token = ?
+                """,
+                (token,),
+            ).fetchone()
+
+    if order is None:
+        abort(404)
+
+    response = app.make_response(
+        render_template("resident_tracking.html", order=order)
+    )
+
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+
+    return response
 
 SORT_OPTIONS = {
     "newest": ("Newest request", "work_orders.id DESC"),

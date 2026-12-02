@@ -11,8 +11,29 @@
         <h1>Submit a maintenance request</h1>
         <p><a href="{{ url_for('staff_login') }}">Staff sign in</a></p>
 
-        {% if request_id %}
+                {% if request_id %}
         <p role="status">Request #{{ request_id }} was submitted.</p>
+        {% endif %}
+
+        {% if tracking_url %}
+        <div class="tracking-confirmation">
+            <h2>Track your maintenance request</h2>
+
+            <p>
+                Use the private link below to check your request's
+                status and scheduled appointment.
+            </p>
+
+            <p>
+                <a href="{{ tracking_url }}">Track my request</a>
+            </p>
+
+            <p>
+                Bookmark or save this link now.
+                Keep it private, as anyone with the link
+                can access your request.
+            </p>
+        </div>
         {% endif %}
 
         {% if error %}

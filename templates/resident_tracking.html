@@ -1,0 +1,58 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <title>Track request | WorkOrder Hub</title>
+</head>
+<body>
+    <main>
+        <h1>Track your maintenance request</h1>
+
+        <p>Bookmark this page to check your request's progress.</p>
+        <p>Keep this link private.</p>
+
+        <article>
+            <h2>Request #{{ order["id"] }}</h2>
+
+            <h3>{{ order["title"] }}</h3>
+
+            <p><strong>Unit:</strong> {{ order["unit"] }}</p>
+
+            <p><strong>Description:</strong></p>
+            <p>{{ order["description"] }}</p>
+
+            <p>
+                <strong>Current status:</strong>
+                {{ order["status"] }}
+            </p>
+
+            <p>
+                <strong>Scheduled appointment:</strong>
+                {% if order["appointment_at"] %}
+                    {{ order["appointment_at"]|replace("T", " ") }}
+                {% else %}
+                    Not yet scheduled
+                {% endif %}
+            </p>
+
+            <p>
+                <strong>Submitted (UTC):</strong>
+                {{ order["created_at"] }}
+            </p>
+
+            {% if order["status"] == "Completed" %}
+                <p>This maintenance request has been completed.</p>
+            {% endif %}
+        </article>
+
+        <p>
+            <a href="{{ url_for('home') }}">
+                Submit another maintenance request
+            </a>
+        </p>
+    </main>
+</body>
+</html>
