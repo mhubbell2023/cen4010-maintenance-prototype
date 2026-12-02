@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,15 +19,18 @@
                 <option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ option[0] }}</option>
                 {% endfor %}
             </select>
+
             <label for="filter">Filter by</label>
             <select id="filter" name="filter">
                 {% for value, label in filter_options.items() %}
                 <option value="{{ value }}" {% if filter_by == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
+
             <button type="submit">Apply</button>
             <a href="{{ url_for('maintenance') }}">Reset</a>
         </form>
+
         <p>Showing {{ orders|length }} of {{ total_orders }} requests</p>
 
         {% for order in orders %}
@@ -35,6 +39,7 @@
                 Request #{{ order["id"] }}
                 {% if order["title"] %} · {{ order["title"] }}{% endif %}
             </h2>
+
             <p>
                 {% if order["resident_name"] %}{{ order["resident_name"] }} · {% endif %}
                 Unit {{ order["unit"] }}
@@ -86,12 +91,25 @@
                     value="{{ order['appointment_at'] or '' }}"
                     required
                 >
+
+                <label for="technician-{{ order['id'] }}">Assigned technician</label>
+                <input
+                    type="text"
+                    id="technician-{{ order['id'] }}"
+                    name="assigned_technician"
+                    value="{{ order['assigned_technician'] or '' }}"
+                    placeholder="Enter technician name"
+                    maxlength="100"
+                >
+
                 <button type="submit">Save appointment</button>
             </form>
 
             {% if not order["appointment_at"] %}
             <p>Unscheduled</p>
             {% endif %}
+
+            <p>Assigned technician: {{ order["assigned_technician"] or "Not assigned" }}</p>
 
             <form method="post" action="{{ url_for('maintenance', sort=sort, filter=filter_by) }}">
                 <input type="hidden" name="order_id" value="{{ order['id'] }}">

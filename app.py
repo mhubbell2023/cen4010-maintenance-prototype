@@ -36,6 +36,7 @@ def ensure_work_orders_schema(connection):
             status TEXT NOT NULL DEFAULT 'New',
             staff_priority TEXT,
             appointment_at TEXT,
+            assigned_technician TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -51,6 +52,7 @@ def ensure_work_orders_schema(connection):
         "title": "ALTER TABLE work_orders ADD COLUMN title TEXT",
         "staff_priority": "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT",
         "appointment_at": "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT",
+        "assigned_technician": "ALTER TABLE work_orders ADD COLUMN assigned_technician TEXT",
     }
 
     for column, statement in migrations.items():
@@ -244,8 +246,8 @@ def maintenance():
 
             orders = connection.execute(f"""
                 SELECT work_orders.id, resident_name, resident_phone, resident_email,
-                       title, unit, description, status, staff_priority, appointment_at,
-                       category, priority, reason
+                    title, unit, description, status, staff_priority, appointment_at,
+                    assigned_technician, category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
                 ORDER BY {SORT_OPTIONS[sort][1]}
@@ -347,9 +349,17 @@ def update_priority(order_id):
 @app.post("/maintenance/<int:order_id>/appointment")
 def update_appointment(order_id):
     appointment = request.form.get("appointment_at", "").strip()
+    assigned_technician = request.form.get(
+        "assigned_technician", ""
+    ).strip()
+
+    if len(assigned_technician) > 100:
+        abort(400, description="Technician name is too long.")
 
     try:
-        appointment_at = datetime.strptime(appointment, "%Y-%m-%dT%H:%M")
+        appointment_at = datetime.strptime(
+            appointment, "%Y-%m-%dT%H:%M"
+        )
     except ValueError:
         abort(400, description="Enter a valid appointment date and time.")
 
@@ -360,10 +370,20 @@ def update_appointment(order_id):
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         ensure_work_orders_schema(connection)
+
         result = connection.execute(
-            "UPDATE work_orders SET appointment_at = ? WHERE id = ?",
-            (appointment_at.isoformat(timespec="minutes"), order_id),
+            """
+            UPDATE work_orders
+            SET appointment_at = ?, assigned_technician = ?
+            WHERE id = ?
+            """,
+            (
+                appointment_at.isoformat(timespec="minutes"),
+                assigned_technician or None,
+                order_id,
+            ),
         )
+
         if result.rowcount == 0:
             abort(404)
 
