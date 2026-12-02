@@ -60,6 +60,22 @@
 
             <p>{{ order["description"] }}</p>
 
+            {% if order["image_filename"] %}
+            <div class="request-image">
+        <p><strong>Attached photo:</strong></p>
+
+            <a href="{{ url_for('view_request_image', order_id=order['id']) }}"
+        target="_blank" rel="noopener noreferrer">
+
+        <img src="{{ url_for('view_request_image', order_id=order['id']) }}"
+             alt="Maintenance request photograph"
+             style="max-width: 300px; max-height: 250px; object-fit: contain;"
+             loading="lazy">
+
+            </a>
+        </div>
+        {% endif %}
+
             <form method="post" action="{{ url_for('update_status', order_id=order['id'], sort=sort, filter=filter_by) }}">
                 <label for="status-{{ order['id'] }}">Status</label>
                 <select id="status-{{ order['id'] }}" name="status">

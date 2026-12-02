@@ -6,6 +6,8 @@ from pathlib import Path
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 import os
+from flask import send_from_directory
+from image_upload import prepare_image
 
 
 from flask import Flask, abort, redirect, render_template, request, url_for
@@ -15,6 +17,9 @@ from triage import suggest_triage
 
 app = Flask(__name__)
 app.config["DATABASE"] = Path(app.instance_path) / "work_orders.sqlite3"
+app.config["UPLOAD_FOLDER"] = Path(app.instance_path) / "uploads"
+app.config["MAX_IMAGE_SIZE"] = 5 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024
 app.config.update(
     SECRET_KEY=os.environ.get("FLASK_SECRET_KEY"),
     STAFF_USERNAME=os.environ.get("STAFF_USERNAME", "staff"),
@@ -38,6 +43,7 @@ def ensure_work_orders_schema(connection):
             staff_priority TEXT,
             appointment_at TEXT,
             assigned_technician TEXT,
+            image_filename TEXT,
             archived_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
@@ -56,6 +62,7 @@ def ensure_work_orders_schema(connection):
         "appointment_at": "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT",
         "assigned_technician": "ALTER TABLE work_orders ADD COLUMN assigned_technician TEXT",
         "archived_at": "ALTER TABLE work_orders ADD COLUMN archived_at TEXT",
+        "image_filename": "ALTER TABLE work_orders ADD COLUMN image_filename TEXT",
     }
 
     for column, statement in migrations.items():
@@ -72,6 +79,7 @@ def require_staff_login():
         "archive_request",
         "restore_request",
         "archived_requests",
+        "view_request_image",
     }
 
     if request.endpoint in staff_routes and not session.get("staff_signed_in"):
@@ -149,6 +157,18 @@ def home():
     ):
         error = "Enter a valid email address or leave it blank."
 
+    image_filename = None
+    image_data = None
+
+    if error is None:
+        try:
+            image_filename, image_data = prepare_image(
+                request.files.get("image"),
+                app.config["MAX_IMAGE_SIZE"],
+        )
+        except ValueError as exc:
+            error = str(exc)
+
     if error:
         return render_template(
             "index.html",
@@ -164,27 +184,52 @@ def home():
     database = Path(app.config["DATABASE"])
     database.parent.mkdir(parents=True, exist_ok=True)
 
-    with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        ensure_work_orders_schema(connection)
+    image_path = None
 
-        cursor = connection.execute(
-            """
-            INSERT INTO work_orders (
-                resident_name, resident_phone, resident_email, title, unit, description
+    try:
+        if image_filename and image_data:
+            upload_folder = Path(app.config["UPLOAD_FOLDER"])
+            upload_folder.mkdir(parents=True, exist_ok=True)
+
+            image_path = upload_folder / image_filename
+            image_path.write_bytes(image_data)
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            ensure_work_orders_schema(connection)
+
+            cursor = connection.execute(
+                """
+                INSERT INTO work_orders (
+                    resident_name,
+                    resident_phone,
+                    resident_email,
+                    title,
+                    unit,
+                    description,
+                    image_filename
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resident_name,
+                    resident_phone or None,
+                    resident_email or None,
+                    title,
+                    unit,
+                    description,
+                    image_filename,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                resident_name,
-                resident_phone or None,
-                resident_email or None,
-                title,
-                unit,
-                description,
-            ),
-        )
-        request_id = cursor.lastrowid
+
+            request_id = cursor.lastrowid
+
+    except (OSError, sqlite3.Error):
+        if image_path is not None:
+            image_path.unlink(missing_ok=True)
+
+        app.logger.exception("Failed to save maintenance request.")
+        abort(500, description="Unable to save maintenance request.")
 
     return redirect(url_for("home", submitted=request_id), code=303)
 
@@ -228,7 +273,6 @@ def matches_filter(order, filter_by):
     }[filter_by]
 
 
-
 @app.route("/maintenance", methods=["GET", "POST"])
 def maintenance():
     sort, filter_by = dashboard_view()
@@ -254,7 +298,7 @@ def maintenance():
             orders = connection.execute(f"""
                 SELECT work_orders.id, resident_name, resident_phone, resident_email,
                     title, unit, description, status, staff_priority, appointment_at,
-                    assigned_technician, category, priority, reason
+                    assigned_technician, image_filename, category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
                 WHERE work_orders.archived_at IS NULL
@@ -266,39 +310,19 @@ def maintenance():
 
     if request.method == "POST":
         selected_id = request.form.get("order_id", type=int)
-        order = next(
-            (order for order in orders if order["id"] == selected_id),
-            None,
-        )
-
+        order = next((order for order in orders if order["id"] == selected_id), None)
         if order is None:
             abort(404)
 
         try:
             # Only the issue description goes to the AI service.
             suggestion = suggest_triage(order["description"])
-
         except (OpenAIError, KeyError, ValueError):
             triage_error = (
                 "AI triage is unavailable. You can still review this request manually."
             )
-
         else:
             with closing(sqlite3.connect(database)) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-
-                # Ensure the request was not archived during AI processing.
-                active_order = connection.execute(
-                    """
-                    SELECT id FROM work_orders
-                    WHERE id = ? AND archived_at IS NULL
-                    """,
-                    (selected_id,),
-                ).fetchone()
-
-                if active_order is None:
-                    abort(409, description="Request is no longer active.")
-
                 connection.execute(
                     """
                     INSERT INTO triage_suggestions (order_id, category, priority, reason)
@@ -315,7 +339,6 @@ def maintenance():
                         suggestion["reason"],
                     ),
                 )
-
             return dashboard_redirect()
 
     return render_template(
@@ -329,8 +352,6 @@ def maintenance():
         selected_id=selected_id,
         triage_error=triage_error,
     )
-
-
 
 
 @app.post("/maintenance/<int:order_id>/status")
@@ -362,7 +383,6 @@ def update_status(order_id):
             abort(404)
 
     return dashboard_redirect()
-
 
 
 @app.post("/maintenance/<int:order_id>/priority")
@@ -430,6 +450,36 @@ def update_appointment(order_id):
             abort(404)
 
     return dashboard_redirect()
+
+@app.get("/maintenance/<int:order_id>/image")
+def view_request_image(order_id):
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
+        result = connection.execute(
+            "SELECT image_filename FROM work_orders WHERE id = ?",
+            (order_id,),
+        ).fetchone()
+
+    if result is None or not result[0]:
+        abort(404)
+
+    response = send_from_directory(
+        app.config["UPLOAD_FOLDER"],
+        result[0],
+        mimetype="image/jpeg",
+    )
+
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+    return response
 
 @app.post("/maintenance/<int:order_id>/archive")
 def archive_request(order_id):

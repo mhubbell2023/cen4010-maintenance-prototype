@@ -19,7 +19,8 @@
         <p role="alert">{{ error }}</p>
         {% endif %}
 
-        <form method="post" action="{{ url_for('home') }}">
+        <form method="post" action="{{ url_for('home') }}"
+            enctype="multipart/form-data">
             <p>
                 <label for="resident_name">Resident name</label><br>
                 <input type="text" id="resident_name" name="resident_name"
@@ -57,6 +58,20 @@
             <p id="description-help">
                 The issue description may be sent for AI triage. Enter your phone
                 and email only in the contact fields above.
+            </p>
+            <p>
+            <label for="image">Attach a photo (optional)</label><br>
+            <input type="file"
+                id="image"
+                name="image"
+                accept="image/jpeg,image/png"
+                aria-describedby="image-help">
+            </p>
+
+            <p id="image-help">
+                Upload one JPEG or PNG image, up to 5 MB.
+                Photos are available to maintenance staff and
+            are not sent to the AI service.
             </p>
             <button type="submit">Submit request</button>
         </form>
