@@ -11,6 +11,11 @@
     <main class="maintenance-dashboard">
         <h1>Maintenance dashboard</h1>
         <p><a href="{{ url_for('home') }}">Submit a request</a></p>
+        <p>
+    <a href="{{ url_for('archived_requests') }}">
+        View archived requests
+    </a>
+        </p>
 
         <form method="get" action="{{ url_for('maintenance') }}" class="dashboard-controls">
             <label for="sort">Sort by</label>
@@ -125,6 +130,12 @@
 
             {% if selected_id == order["id"] and triage_error %}
             <p role="alert">{{ triage_error }}</p>
+            {% endif %}
+
+            {% if order["status"] == "Completed" %}
+            <form method="post" action="{{ url_for('archive_request', order_id=order['id'], sort=sort, filter=filter_by) }}">
+            <button type="submit">Archive request</button>
+            </form>
             {% endif %}
         </article>
         {% else %}

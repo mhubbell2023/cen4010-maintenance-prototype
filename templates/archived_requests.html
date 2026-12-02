@@ -1,0 +1,70 @@
+
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <title>Archived requests | WorkOrder Hub</title>
+</head>
+<body>
+    <main class="maintenance-dashboard">
+        <h1>Archived requests</h1>
+
+        <p>
+            <a href="{{ url_for('maintenance') }}">
+                Back to maintenance dashboard
+            </a>
+        </p>
+
+        <p>{{ orders|length }} archived requests</p>
+
+        {% for order in orders %}
+        <article>
+            <h2>
+                Request #{{ order["id"] }}
+                {% if order["title"] %}
+                    · {{ order["title"] }}
+                {% endif %}
+            </h2>
+
+            <p>Resident: {{ order["resident_name"] or "Not provided" }}</p>
+            <p>Unit: {{ order["unit"] }}</p>
+
+            {% if order["resident_phone"] %}
+            <p>Phone: {{ order["resident_phone"] }}</p>
+            {% endif %}
+
+            {% if order["resident_email"] %}
+            <p>Email: {{ order["resident_email"] }}</p>
+            {% endif %}
+
+            <p>{{ order["description"] }}</p>
+
+            <p>Status: {{ order["status"] }}</p>
+            <p>Final priority: {{ order["staff_priority"] or "Not assigned" }}</p>
+            <p>Appointment: {{ order["appointment_at"] or "Unscheduled" }}</p>
+            <p>Assigned technician: {{ order["assigned_technician"] or "Not assigned" }}</p>
+
+            {% if order["category"] %}
+            <h3>AI suggestion</h3>
+            <p>Category: {{ order["category"] }}</p>
+            <p>Priority: {{ order["priority"] }}</p>
+            <p>Reason: {{ order["reason"] }}</p>
+            {% endif %}
+
+            <p>Created: {{ order["created_at"] }}</p>
+            <p>Archived (UTC): {{ order["archived_at"] }}</p>
+
+            <form method="post" action="{{ url_for('restore_request', order_id=order['id']) }}">
+                <button type="submit">Restore request</button>
+            </form>
+        </article>
+
+        {% else %}
+        <p>No archived maintenance requests.</p>
+        {% endfor %}
+    </main>
+</body>
+</html>

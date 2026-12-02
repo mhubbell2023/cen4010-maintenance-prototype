@@ -4,8 +4,9 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from flask import Flask, abort, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 import os
+
 
 from flask import Flask, abort, redirect, render_template, request, url_for
 from openai import OpenAIError
@@ -37,6 +38,7 @@ def ensure_work_orders_schema(connection):
             staff_priority TEXT,
             appointment_at TEXT,
             assigned_technician TEXT,
+            archived_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -53,6 +55,7 @@ def ensure_work_orders_schema(connection):
         "staff_priority": "ALTER TABLE work_orders ADD COLUMN staff_priority TEXT",
         "appointment_at": "ALTER TABLE work_orders ADD COLUMN appointment_at TEXT",
         "assigned_technician": "ALTER TABLE work_orders ADD COLUMN assigned_technician TEXT",
+        "archived_at": "ALTER TABLE work_orders ADD COLUMN archived_at TEXT",
     }
 
     for column, statement in migrations.items():
@@ -66,6 +69,9 @@ def require_staff_login():
         "update_status",
         "update_priority",
         "update_appointment",
+        "archive_request",
+        "restore_request",
+        "archived_requests",
     }
 
     if request.endpoint in staff_routes and not session.get("staff_signed_in"):
@@ -222,6 +228,7 @@ def matches_filter(order, filter_by):
     }[filter_by]
 
 
+
 @app.route("/maintenance", methods=["GET", "POST"])
 def maintenance():
     sort, filter_by = dashboard_view()
@@ -250,6 +257,7 @@ def maintenance():
                     assigned_technician, category, priority, reason
                 FROM work_orders
                 LEFT JOIN triage_suggestions ON order_id = work_orders.id
+                WHERE work_orders.archived_at IS NULL
                 ORDER BY {SORT_OPTIONS[sort][1]}
             """).fetchall()
 
@@ -258,19 +266,39 @@ def maintenance():
 
     if request.method == "POST":
         selected_id = request.form.get("order_id", type=int)
-        order = next((order for order in orders if order["id"] == selected_id), None)
+        order = next(
+            (order for order in orders if order["id"] == selected_id),
+            None,
+        )
+
         if order is None:
             abort(404)
 
         try:
             # Only the issue description goes to the AI service.
             suggestion = suggest_triage(order["description"])
+
         except (OpenAIError, KeyError, ValueError):
             triage_error = (
                 "AI triage is unavailable. You can still review this request manually."
             )
+
         else:
             with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                # Ensure the request was not archived during AI processing.
+                active_order = connection.execute(
+                    """
+                    SELECT id FROM work_orders
+                    WHERE id = ? AND archived_at IS NULL
+                    """,
+                    (selected_id,),
+                ).fetchone()
+
+                if active_order is None:
+                    abort(409, description="Request is no longer active.")
+
                 connection.execute(
                     """
                     INSERT INTO triage_suggestions (order_id, category, priority, reason)
@@ -287,6 +315,7 @@ def maintenance():
                         suggestion["reason"],
                     ),
                 )
+
             return dashboard_redirect()
 
     return render_template(
@@ -302,25 +331,38 @@ def maintenance():
     )
 
 
+
+
 @app.post("/maintenance/<int:order_id>/status")
 def update_status(order_id):
     status = request.form.get("status")
-    if status not in ("New", "In Progress", "Completed"):
+
+    if status not in {"New", "In Progress", "Completed"}:
         abort(400)
 
     database = Path(app.config["DATABASE"])
+
     if not database.exists():
         abort(404)
 
     with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
         result = connection.execute(
-            "UPDATE work_orders SET status = ? WHERE id = ?",
+            """
+            UPDATE work_orders
+            SET status = ?
+            WHERE id = ? AND archived_at IS NULL
+            """,
             (status, order_id),
         )
+
         if result.rowcount == 0:
             abort(404)
 
     return dashboard_redirect()
+
 
 
 @app.post("/maintenance/<int:order_id>/priority")
@@ -337,7 +379,7 @@ def update_priority(order_id):
         connection.execute("BEGIN IMMEDIATE")
         ensure_work_orders_schema(connection)
         result = connection.execute(
-            "UPDATE work_orders SET staff_priority = ? WHERE id = ?",
+            "UPDATE work_orders SET staff_priority = ? WHERE id = ? AND archived_at IS NULL",
             (priority, order_id),
         )
         if result.rowcount == 0:
@@ -375,7 +417,7 @@ def update_appointment(order_id):
             """
             UPDATE work_orders
             SET appointment_at = ?, assigned_technician = ?
-            WHERE id = ?
+            WHERE id = ? AND archived_at IS NULL
             """,
             (
                 appointment_at.isoformat(timespec="minutes"),
@@ -389,6 +431,94 @@ def update_appointment(order_id):
 
     return dashboard_redirect()
 
+@app.post("/maintenance/<int:order_id>/archive")
+def archive_request(order_id):
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
+        result = connection.execute(
+            """
+            UPDATE work_orders
+            SET archived_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND status = 'Completed'
+              AND archived_at IS NULL
+            """,
+            (order_id,),
+        )
+
+        if result.rowcount == 0:
+            abort(400, description="Only completed, unarchived requests can be archived.")
+
+    return dashboard_redirect()
+
+@app.post("/maintenance/<int:order_id>/restore")
+def restore_request(order_id):
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
+        result = connection.execute(
+            """
+            UPDATE work_orders
+            SET archived_at = NULL
+            WHERE id = ?
+              AND archived_at IS NOT NULL
+            """,
+            (order_id,),
+        )
+
+        if result.rowcount == 0:
+            abort(400, description="Request is not archived.")
+
+    return redirect(url_for("archived_requests"), code=303)
+
+@app.get("/maintenance/archived")
+def archived_requests():
+    database = Path(app.config["DATABASE"])
+    orders = []
+
+    if database.exists():
+        with closing(sqlite3.connect(database)) as connection:
+            connection.row_factory = sqlite3.Row
+
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                ensure_work_orders_schema(connection)
+
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS triage_suggestions (
+                        order_id INTEGER PRIMARY KEY REFERENCES work_orders(id),
+                        category TEXT NOT NULL,
+                        priority TEXT NOT NULL,
+                        reason TEXT NOT NULL
+                    )
+                """)
+
+            orders = connection.execute("""
+                SELECT work_orders.*, category, priority, reason
+                FROM work_orders
+                LEFT JOIN triage_suggestions
+                    ON order_id = work_orders.id
+                WHERE archived_at IS NOT NULL
+                ORDER BY archived_at DESC, work_orders.id DESC
+            """).fetchall()
+
+    return render_template(
+        "archived_requests.html",
+        orders=orders,
+    )
 
 if __name__ == "__main__":
     app.run()
