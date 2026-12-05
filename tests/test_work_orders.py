@@ -1039,6 +1039,192 @@ class WorkOrderTests(unittest.TestCase):
         self.assertEqual(self.read_specialist(order_id), ("Possibly needed", "Plumber"))
 
 
+        # Combined staff coordination tests
+
+    def read_coordination(self, order_id):
+        """Read persisted staff coordination fields."""
+        with closing(sqlite3.connect(app.config["DATABASE"])) as connection:
+            return connection.execute(
+                """
+                SELECT status, staff_priority,
+                       appointment_at, assigned_technician
+                FROM work_orders
+                WHERE id = ?
+                """,
+                (order_id,),
+            ).fetchone()
+
+    def test_combined_coordination_update(self):
+        """Verify all coordination fields are saved together."""
+        resident, order_id, url = self.create_tracked_request()
+        self.run_mock_triage(order_id)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/coordination",
+            data={
+                "status": "In Progress",
+                "priority": "Medium",
+                "appointment_at": "2026-12-05T10:30",
+                "assigned_technician": "John Smith",
+            },
+        )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(
+            self.read_coordination(order_id),
+            ("In Progress", "Medium", "2026-12-05T10:30", "John Smith"),
+        )
+
+        dashboard = self.client.get("/maintenance")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b'value="In Progress" selected', dashboard.data)
+        self.assertIn(b'value="Medium" selected', dashboard.data)
+        self.assertIn(b"2026-12-05T10:30", dashboard.data)
+        self.assertIn(b"John Smith", dashboard.data)
+
+        # Confirm AI advice remains independent of staff decisions.
+        self.assertIn(b"Priority: High", dashboard.data)
+        self.assertEqual(
+            self.read_specialist(order_id),
+            ("Possibly needed", "Plumber"),
+        )
+
+        # Confirm resident tracking reflects the saved changes.
+        tracking = resident.get(url)
+        self.assertEqual(tracking.status_code, 200)
+        self.assertIn(b"In Progress", tracking.data)
+        self.assertIn(b"2026-12-05", tracking.data)
+        self.assertIn(b"10:30", tracking.data)
+        self.assertNotIn(b"John Smith", tracking.data)
+
+    def test_coordination_allows_optional_fields(self):
+        """Allow staff to save without assigning every field."""
+        order_id = self.create_request("Awaiting coordination")
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/coordination",
+            data={
+                "status": "New",
+                "priority": "Medium",
+                "appointment_at": "",
+                "assigned_technician": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(
+            self.read_coordination(order_id),
+            ("New", "Medium", None, None),
+        )
+
+        # Staff can also clear an existing priority.
+        response = self.client.post(
+            f"/maintenance/{order_id}/coordination",
+            data={
+                "status": "New",
+                "priority": "",
+                "appointment_at": "",
+                "assigned_technician": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(
+            self.read_coordination(order_id),
+            ("New", None, None, None),
+        )
+
+    def test_invalid_coordination_rejected(self):
+        """Reject invalid fields without partially updating the record."""
+        order_id = self.create_request(
+            "Invalid coordination test",
+            priority="Low",
+        )
+
+        original = self.read_coordination(order_id)
+
+        valid_data = {
+            "status": "In Progress",
+            "priority": "High",
+            "appointment_at": "2026-12-05T10:30",
+            "assigned_technician": "John Smith",
+        }
+
+        invalid_fields = (
+            {"status": "Invalid"},
+            {"priority": "Urgent"},
+            {"appointment_at": "invalid-date"},
+            {"assigned_technician": "x" * 101},
+        )
+
+        for invalid in invalid_fields:
+            with self.subTest(invalid=invalid):
+                response = self.client.post(
+                    f"/maintenance/{order_id}/coordination",
+                    data={**valid_data, **invalid},
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    self.read_coordination(order_id),
+                    original,
+                )
+
+    def test_coordination_requires_authentication(self):
+        """Prevent unauthenticated users from changing staff fields."""
+        order_id = self.create_request("Protected coordination")
+        original = self.read_coordination(order_id)
+
+        response = app.test_client().post(
+            f"/maintenance/{order_id}/coordination",
+            data={
+                "status": "Completed",
+                "priority": "High",
+                "appointment_at": "2026-12-05T10:30",
+                "assigned_technician": "Unauthorized technician",
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            self.read_coordination(order_id),
+            original,
+        )
+
+    def test_archived_coordination_cannot_be_modified(self):
+        """Prevent combined updates to archived maintenance requests."""
+        order_id = self.create_request(
+            "Archived coordination",
+            priority="Medium",
+            status="Completed",
+        )
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/archive"
+        )
+        self.assertEqual(response.status_code, 303)
+
+        original = self.read_coordination(order_id)
+
+        response = self.client.post(
+            f"/maintenance/{order_id}/coordination",
+            data={
+                "status": "In Progress",
+                "priority": "High",
+                "appointment_at": "2026-12-05T10:30",
+                "assigned_technician": "John Smith",
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            self.read_coordination(order_id),
+            original,
+        )
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
