@@ -124,3 +124,42 @@ button {
     padding-top: 1rem;
     border-top: 1px solid #d9e3ee;
 }
+
+/* Staff coordination form */
+
+.coordination-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+.coordination-field {
+    min-width: 0;
+}
+
+.coordination-field label {
+    display: block;
+}
+
+.coordination-field input,
+.coordination-field select {
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.staff-coordination {
+    margin-bottom: 1.25rem;
+}
+
+.staff-coordination button {
+    margin-top: 1rem;
+}
+
+/* Stack fields on smaller screens */
+
+@media (max-width: 600px) {
+    .coordination-grid {
+        grid-template-columns: 1fr;
+    }
+}

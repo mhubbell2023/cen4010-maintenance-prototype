@@ -89,57 +89,64 @@
             </section>
             {% endif %}
 
-            <form method="post" action="{{ url_for('update_coordination', order_id=order['id'], sort=sort, filter=filter_by) }}">
+            <form class="staff-coordination" method="post" action="{{ url_for('update_coordination', order_id=order['id'], sort=sort, filter=filter_by) }}">
 
     <h3>Staff coordination</h3>
 
-    <label for="status-{{ order['id'] }}">Status</label>
-    <select id="status-{{ order['id'] }}" name="status">
-        {% for status in ("New", "In Progress", "Completed") %}
-        <option value="{{ status }}" {% if status == order["status"] %}selected{% endif %}>
-            {{ status }}
-        </option>
-        {% endfor %}
-    </select>
+    <div class="coordination-grid">
 
-    <label for="priority-{{ order['id'] }}">Final priority</label>
-    <select id="priority-{{ order['id'] }}" name="priority">
-        <option value="" {% if not order["staff_priority"] %}selected{% endif %}>
-            Not assigned
-        </option>
-        {% for priority in ("Low", "Medium", "High") %}
-        <option value="{{ priority }}" {% if priority == order["staff_priority"] %}selected{% endif %}>
-            {{ priority }}
-        </option>
-        {% endfor %}
-    </select>
+        <div class="coordination-field">
+            <label for="status-{{ order['id'] }}">Status</label>
+            <select id="status-{{ order['id'] }}" name="status">
+                {% for status in ("New", "In Progress", "Completed") %}
+                <option value="{{ status }}" {% if status == order["status"] %}selected{% endif %}>
+                    {{ status }}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
 
-    <label for="appointment-{{ order['id'] }}">Appointment date and time</label>
-    <input
-        type="datetime-local"
-        id="appointment-{{ order['id'] }}"
-        name="appointment_at"
-        value="{{ order['appointment_at'] or '' }}"
-    >
+        <div class="coordination-field">
+            <label for="priority-{{ order['id'] }}">Final priority</label>
+            <select id="priority-{{ order['id'] }}" name="priority">
+                <option value="" {% if not order["staff_priority"] %}selected{% endif %}>
+                    Not assigned
+                </option>
+                {% for priority in ("Low", "Medium", "High") %}
+                <option value="{{ priority }}" {% if priority == order["staff_priority"] %}selected{% endif %}>
+                    {{ priority }}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
 
-    <label for="technician-{{ order['id'] }}">Assigned technician</label>
-    <input
-        type="text"
-        id="technician-{{ order['id'] }}"
-        name="assigned_technician"
-        value="{{ order['assigned_technician'] or '' }}"
-        placeholder="Enter technician name"
-        maxlength="100"
-    >
+        <div class="coordination-field">
+            <label for="appointment-{{ order['id'] }}">Appointment date and time</label>
+            <input
+                type="datetime-local"
+                id="appointment-{{ order['id'] }}"
+                name="appointment_at"
+                value="{{ order['appointment_at'] or '' }}"
+            >
+        </div>
+
+        <div class="coordination-field">
+            <label for="technician-{{ order['id'] }}">Assigned technician</label>
+            <input
+                type="text"
+                id="technician-{{ order['id'] }}"
+                name="assigned_technician"
+                value="{{ order['assigned_technician'] or '' }}"
+                placeholder="Enter technician name"
+                maxlength="100"
+            >
+        </div>
+
+    </div>
 
     <button type="submit">Save changes</button>
 </form>
 
-            {% if not order["appointment_at"] %}
-            <p>Unscheduled</p>
-            {% endif %}
-
-            <p>Assigned technician: {{ order["assigned_technician"] or "Not assigned" }}</p>
 
             <form method="post" action="{{ url_for('maintenance', sort=sort, filter=filter_by) }}">
                 <input type="hidden" name="order_id" value="{{ order['id'] }}">
