@@ -89,57 +89,51 @@
             </section>
             {% endif %}
 
-            <form method="post" action="{{ url_for('update_status', order_id=order['id'], sort=sort, filter=filter_by) }}">
+            <form method="post" action="{{ url_for('update_coordination', order_id=order['id'], sort=sort, filter=filter_by) }}">
 
-            <form method="post" action="{{ url_for('update_status', order_id=order['id'], sort=sort, filter=filter_by) }}">
-                <label for="status-{{ order['id'] }}">Status</label>
-                <select id="status-{{ order['id'] }}" name="status">
-                    {% for status in ("New", "In Progress", "Completed") %}
-                    <option value="{{ status }}" {% if status == order["status"] %}selected{% endif %}>
-                        {{ status }}
-                    </option>
-                    {% endfor %}
-                </select>
-                <button type="submit">Save status</button>
-            </form>
+    <h3>Staff coordination</h3>
 
-            <form method="post" action="{{ url_for('update_priority', order_id=order['id'], sort=sort, filter=filter_by) }}">
-                <label for="priority-{{ order['id'] }}">Final priority</label>
-                <select id="priority-{{ order['id'] }}" name="priority" required>
-                    <option value="" disabled {% if not order["staff_priority"] %}selected{% endif %}>
-                        Select priority
-                    </option>
-                    {% for priority in ("Low", "Medium", "High") %}
-                    <option value="{{ priority }}" {% if priority == order["staff_priority"] %}selected{% endif %}>
-                        {{ priority }}
-                    </option>
-                    {% endfor %}
-                </select>
-                <button type="submit">Save priority</button>
-            </form>
+    <label for="status-{{ order['id'] }}">Status</label>
+    <select id="status-{{ order['id'] }}" name="status">
+        {% for status in ("New", "In Progress", "Completed") %}
+        <option value="{{ status }}" {% if status == order["status"] %}selected{% endif %}>
+            {{ status }}
+        </option>
+        {% endfor %}
+    </select>
 
-            <form method="post" action="{{ url_for('update_appointment', order_id=order['id'], sort=sort, filter=filter_by) }}">
-                <label for="appointment-{{ order['id'] }}">Appointment date and time</label>
-                <input
-                    type="datetime-local"
-                    id="appointment-{{ order['id'] }}"
-                    name="appointment_at"
-                    value="{{ order['appointment_at'] or '' }}"
-                    required
-                >
+    <label for="priority-{{ order['id'] }}">Final priority</label>
+    <select id="priority-{{ order['id'] }}" name="priority">
+        <option value="" {% if not order["staff_priority"] %}selected{% endif %}>
+            Not assigned
+        </option>
+        {% for priority in ("Low", "Medium", "High") %}
+        <option value="{{ priority }}" {% if priority == order["staff_priority"] %}selected{% endif %}>
+            {{ priority }}
+        </option>
+        {% endfor %}
+    </select>
 
-                <label for="technician-{{ order['id'] }}">Assigned technician</label>
-                <input
-                    type="text"
-                    id="technician-{{ order['id'] }}"
-                    name="assigned_technician"
-                    value="{{ order['assigned_technician'] or '' }}"
-                    placeholder="Enter technician name"
-                    maxlength="100"
-                >
+    <label for="appointment-{{ order['id'] }}">Appointment date and time</label>
+    <input
+        type="datetime-local"
+        id="appointment-{{ order['id'] }}"
+        name="appointment_at"
+        value="{{ order['appointment_at'] or '' }}"
+    >
 
-                <button type="submit">Save appointment</button>
-            </form>
+    <label for="technician-{{ order['id'] }}">Assigned technician</label>
+    <input
+        type="text"
+        id="technician-{{ order['id'] }}"
+        name="assigned_technician"
+        value="{{ order['assigned_technician'] or '' }}"
+        placeholder="Enter technician name"
+        maxlength="100"
+    >
+
+    <button type="submit">Save changes</button>
+</form>
 
             {% if not order["appointment_at"] %}
             <p>Unscheduled</p>

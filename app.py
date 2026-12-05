@@ -130,6 +130,7 @@ def require_staff_login():
         "update_status",
         "update_priority",
         "update_appointment",
+        "update_coordination",
         "archive_request",
         "restore_request",
         "archived_requests",
@@ -588,6 +589,66 @@ def maintenance():
         triage_error=triage_error,
         updates_by_order=updates_by_order,
     )
+
+@app.post("/maintenance/<int:order_id>/coordination")
+def update_coordination(order_id):
+    status = request.form.get("status")
+    priority = request.form.get("priority", "").strip()
+    appointment = request.form.get("appointment_at", "").strip()
+    assigned_technician = request.form.get(
+        "assigned_technician", ""
+    ).strip()
+
+    if status not in ("New", "In Progress", "Completed"):
+        abort(400, description="Invalid status.")
+
+    if priority not in ("", "Low", "Medium", "High"):
+        abort(400, description="Invalid priority.")
+
+    if len(assigned_technician) > 100:
+        abort(400, description="Technician name is too long.")
+
+    appointment_at = None
+
+    if appointment:
+        try:
+            appointment_at = datetime.strptime(
+                appointment, "%Y-%m-%dT%H:%M"
+            ).isoformat(timespec="minutes")
+        except ValueError:
+            abort(400, description="Enter a valid appointment date and time.")
+
+    database = Path(app.config["DATABASE"])
+
+    if not database.exists():
+        abort(404)
+
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_work_orders_schema(connection)
+
+        result = connection.execute(
+            """
+            UPDATE work_orders
+            SET status = ?,
+                staff_priority = ?,
+                appointment_at = ?,
+                assigned_technician = ?
+            WHERE id = ? AND archived_at IS NULL
+            """,
+            (
+                status,
+                priority or None,
+                appointment_at,
+                assigned_technician or None,
+                order_id,
+            ),
+        )
+
+        if result.rowcount == 0:
+            abort(404)
+
+    return dashboard_redirect()
 
 @app.post("/maintenance/<int:order_id>/status")
 def update_status(order_id):
